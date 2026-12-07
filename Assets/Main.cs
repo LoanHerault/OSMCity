@@ -68,6 +68,14 @@ public class Main : MonoBehaviour
     public int nNeighbors = 100;
     [Header("Hiding object meshes in the hierarchy window ?")]
     public bool hideMeshInHierarchy;
+    [Header("Adding a debug Text (node positions) to each city object ?")]
+    [Tooltip("Costs a Text + CanvasRenderer component and a node-list string per object - leave off for large cities")]
+    public bool addDebugText;
+    [Header("Adding mesh colliders to city objects ?")]
+    [Tooltip("Lets the FPS controller collide with buildings. Each collider keeps its own copy of the mesh - turn off to save memory/load time on large cities")]
+    public bool addBuildingColliders = true;
+    [Tooltip("Lets the FPS controller walk on raised roads (bridges...). The terrain collider already covers roads at ground level")]
+    public bool addHighwayColliders = true;
     [Header("Destination object ID")]
     [Tooltip("ID must be positive")]
     [Min(0)]

@@ -40,17 +40,20 @@ public abstract class Loader : MonoBehaviour
     public Main Main { get; set; }
     public bool FinishedLoading { get; protected set; }
 
-    //List of OSM elements which is related to a list of OSM/game objects of the same type in the scene
-    public OsmElement[] Elements => elements.ToArray();
-    public OsmElement[] TagElements => tagElements.ToArray();
-    public Node[] Nodes => nodes.ToArray();
-    public Way[] Ways => ways.ToArray();
-    public Relation[] Relations => relations.ToArray();
-    public Node[] SubNodes => subNodes.ToArray();
-    public Way[] SubWays => subWays.ToArray();
-    public Relation[] SubRelations => subRelations.ToArray();
-    public OsmObject[] OsmObjects => osmObjs.ToArray();
-    public OsmObject[] OsmTagObjects => osmTagObjs.ToArray();
+    //List of OSM elements which is related to a list of OSM/game objects of the same type in the scene.
+    //Read-only views over the underlying lists, not copies: these used to return list.ToArray(), so indexing
+    //them in a loop (Ways[i], Ways.Length) copied the whole list on every access - quadratic over a city-sized
+    //extract. Note the raw element lists are emptied by ReleaseIntermediateLoadState once loading is done.
+    public IReadOnlyList<OsmElement> Elements => elements;
+    public IReadOnlyList<OsmElement> TagElements => tagElements;
+    public IReadOnlyList<Node> Nodes => nodes;
+    public IReadOnlyList<Way> Ways => ways;
+    public IReadOnlyList<Relation> Relations => relations;
+    public IReadOnlyList<Node> SubNodes => subNodes;
+    public IReadOnlyList<Way> SubWays => subWays;
+    public IReadOnlyList<Relation> SubRelations => subRelations;
+    public IReadOnlyList<OsmObject> OsmObjects => osmObjs;
+    public IReadOnlyList<OsmObject> OsmTagObjects => osmTagObjs;
     public IReadOnlyList<CityObject> CityObjects => cityObjs;
 
 

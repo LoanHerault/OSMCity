@@ -145,13 +145,13 @@ public class BuildingLoader : Loader
     {
         if (Fields.reverseOrder)
         {
-            for (int i = Ways.Length - 1; i >= (Fields.nBuildingWays < 0 ? 0 : Math.Max(Ways.Length - Fields.nBuildingWays, 0)); i--)
+            for (int i = Ways.Count - 1; i >= (Fields.nBuildingWays < 0 ? 0 : Math.Max(Ways.Count - Fields.nBuildingWays, 0)); i--)
             {
                 OsmBuilding osmObj = new OsmBuilding(Ways[i], this);
                 osmObjs.Add(osmObj);
                 MarkVisited(osmObj.SubNodes);
             }
-            for (int i = Nodes.Length - 1; i >= (Fields.nBuildingNodes < 0 ? 0 : Math.Max(Nodes.Length - Fields.nBuildingNodes, 0)); i--)
+            for (int i = Nodes.Count - 1; i >= (Fields.nBuildingNodes < 0 ? 0 : Math.Max(Nodes.Count - Fields.nBuildingNodes, 0)); i--)
             {
                 if (!Nodes[i].Id.HasValue || !visitedNodes.Contains(Nodes[i].Id.Value))
                     osmObjs.Add(new OsmBuilding(Nodes[i], this));
@@ -159,13 +159,13 @@ public class BuildingLoader : Loader
         }
         else
         {
-            for (int i = 0; i < (Fields.nBuildingWays < 0 ? Ways.Length : Math.Min(Fields.nBuildingWays, Ways.Length)); i++)
+            for (int i = 0; i < (Fields.nBuildingWays < 0 ? Ways.Count : Math.Min(Fields.nBuildingWays, Ways.Count)); i++)
             {
                 OsmBuilding osmObj = new OsmBuilding(Ways[i], this);
                 osmObjs.Add(osmObj);
                 MarkVisited(osmObj.SubNodes);
             }
-            for (int i = 0; i < (Fields.nBuildingNodes < 0 ? Nodes.Length : Math.Min(Fields.nBuildingNodes, Nodes.Length)); i++)
+            for (int i = 0; i < (Fields.nBuildingNodes < 0 ? Nodes.Count : Math.Min(Fields.nBuildingNodes, Nodes.Count)); i++)
             {
                 if (!Nodes[i].Id.HasValue || !visitedNodes.Contains(Nodes[i].Id.Value))
                     osmObjs.Add(new OsmBuilding(Nodes[i], this));

@@ -82,6 +82,7 @@ public class Highway : CityObject
         //{ "mini_roundabout", ("Prefabs/MiniRoundabout", "MiniRoundabout ") },
         //{ "speed_camera", ("Prefabs/SpeedCamera", "SpeedCamera ") },
     };
+    protected override bool UseMeshCollider => osmObj.Loader.Main.addHighwayColliders;
 
     public Material HighwayMaterial
     {
@@ -373,6 +374,16 @@ public class Highway : CityObject
                 prevHighwayLength = highwayLength;
             }
         }
+
+        // nothing above changes on its own: run once after Start, then sleep until OnValidate (an Inspector
+        // edit) re-enables this - avoids one Update per highway every frame
+        enabled = false;
+    }
+
+    // called by the Editor when a field of this component is edited in the Inspector
+    void OnValidate()
+    {
+        enabled = true;
     }
 
     void OnDestroy()
@@ -1113,11 +1124,13 @@ public class Highway : CityObject
         // Update the texture and the color
         if (applyMaterial)
             UpdateMaterial();
-        if (addDebugText)
+        // debug only (Main.addDebugText): a Text + CanvasRenderer per object adds up to a lot of memory on a
+        // city-sized extract. Reuses the string already built for the Inspector
+        if (addDebugText && osmObj.Loader.Main.addDebugText)
         {
             // Add a canvas and text fields for node positions and miscellanous infos
             Text t = cityObj.AddComponent<Text>();
-            t.text = GetNodePositionsText();
+            t.text = trueNodePositions ?? GetNodePositionsText();
         }
         if (osmObj.Loader.Main.hideMeshInHierarchy)
             SetHideFlagsRecursive(cityObj, HideFlags.HideInHierarchy);

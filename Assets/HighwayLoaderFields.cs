@@ -14,7 +14,7 @@ public class HighwayLoaderFields : LoaderFields
 
     private void Reset()
     {
-        SetDefaultValues("luxembourg", "highways", true);
+        SetDefaultValues("geneva", "highways");
     }
 
 }

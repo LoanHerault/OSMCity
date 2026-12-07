@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEngine.ProBuilder;
 using UnityEngine.ProBuilder.MeshOperations;
@@ -16,10 +17,10 @@ public class Building : CityObject
     [Min(0f)]
     [Delayed]
     public float height = 3f;
-    [Tooltip("Number of floors must be greater or equal to 1")]
-    [Min(1)]
+    [Tooltip("Number of floors must be strictly positive")]
+    [Min(0f)]
     [Delayed]
-    public int nFloors = 1;
+    public float nFloors = 1f;
     [Tooltip("Surface must be strictly positive")]
     [Min(0f)]
     public float netInternalSurface;
@@ -50,40 +51,74 @@ public class Building : CityObject
     [Header("Method used for the height prediction")]
     public PredictionMethod predMethod;
 
-    private float prevHeight, prev_height, prevNetInternalSurface;
-    private float? heightCache;
+    private static readonly string[] StartDateFormats = { "yyyy", "yyyy-MM", "yyyy-MM-dd" };
+    private float prevNFloors = 1f, prevHeight, prev_height, prevNetInternalSurface;
+    private float? heightCache, levelsTagValue;
     private bool prevIsWidth = true, prevUseMarker = true, prevUseControllerPos = false;
     private Color prevEdgeCol = Color.white, prevMarkerCol = Color.red, prevColor;
     private double prevTolCol;
-    private int prevNFloors = 1, prevNPixelsEdge = 20, pictureWidth, pictureHeight;
+    private int prevNPixelsEdge = 20, pictureWidth, pictureHeight;
     private Texture2D prevPicture;
     private Vector3[] positions;
     private List<float> mergedSideLengths;
     private List<Vector3> mergedSideVectors;
-    private bool isUnderground;
+    private bool isUnderground, isLevelsTagParsed;
     public bool IsUnderground => isUnderground;
     public Vector3[] GroundPositions => positions;
+    protected override bool UseMeshCollider => osmObj.Loader.Main.addBuildingColliders;
 
     //attributs cadastres
-    public int NFloors
+    public float NFloors
     {
         get
         {
-            if (osmObj.Element.Tags.TryGetValue("building:levels", out string nLevels))
+            // the tag is parsed only once (this getter runs from Start, Height, NetInternalSurface and every
+            // Update), so an invalid value is logged once instead of every frame; the parsed value is still
+            // re-applied on each call, as before
+            if (!isLevelsTagParsed)
             {
-                try
-                {
-                    int n = int.Parse(nLevels, CultureInfo.InvariantCulture);
-                    isUnderground = n < 0;
-                    nFloors = Mathf.Max(1, n);
-                }
-                catch (Exception exc)
-                {
-                    Debug.LogWarning(exc.Message + nLevels);
-                }
+                isLevelsTagParsed = true;
+                if (osmObj.Element.Tags.TryGetValue("building:levels", out string nLevels))
+                    levelsTagValue = ParseLevels(nLevels);
             }
+            if (levelsTagValue.HasValue)
+                SetNFloors(levelsTagValue.Value);
             return nFloors;
         }
+    }
+
+    private static float? ParseLevels(string nLevels)
+    {
+        try
+        {
+            return float.Parse(nLevels, CultureInfo.InvariantCulture);
+        }
+        catch (Exception exc)
+        {
+            // malformed values like "3bâtiment": fall back to the first number inside the string.
+            // ';' separates multiple OSM values (e.g. "1;3" for parts of 1 and 3 floors): take the
+            // largest. If no number is found, store nothing and report the original parse failure
+            float? best = null;
+            foreach (string part in nLevels.Split(';'))
+            {
+                Match match = Regex.Match(part, @"[-+]?\d+(?:\.\d+)?");
+                if (match.Success && float.TryParse(match.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float n)
+                    && (best == null || n > best))
+                    best = n;
+            }
+            if (!best.HasValue)
+                Debug.LogWarning(exc.Message + nLevels);
+            return best;
+        }
+    }
+
+    private void SetNFloors(float n)
+    {
+        isUnderground = n < 0f;
+        // fractional levels are valid (e.g. 0.5 for a half-level); 0, negative (underground)
+        // or NaN can't drive a per-floor height, so those keep the current value (default 1)
+        if (n > 0f)
+            nFloors = n;
     }
 
     public string Type
@@ -104,19 +139,56 @@ public class Building : CityObject
         {
             if (osmObj.Element.Tags.TryGetValue("start_date", out string date))
             {
-                try
+                DateTime? start = ParseStartDate(date);
+                if (start.HasValue)
                 {
-                    TimeSpan timespan = DateTime.Now - DateTime.ParseExact(date, "yyyy", CultureInfo.InvariantCulture);
+                    TimeSpan timespan = DateTime.Now - start.Value;
                     age = timespan.ToString();
                     return age;
                 }
-                catch (Exception exc)
-                {
-                    Debug.LogWarning(exc.Message + date);
-                }
+                Debug.LogWarning("String was not recognized as a valid start date." + date);
             }
             return age;
         }
+    }
+
+    //OSM start_date values seen in the data: "yyyy", "yyyy-MM", "yyyy-MM-dd", centuries ("C16") and
+    //';'-separated lists ("1886;1997"). For a list, the earliest date is used (the oldest part of the
+    //building). Anything else falls back to the first 4-digit year in the string (e.g. "~1900", "1890s")
+    private static DateTime? ParseStartDate(string date)
+    {
+        DateTime? earliest = null;
+        foreach (string rawPart in date.Split(';'))
+        {
+            string part = rawPart.Trim();
+            DateTime? d = null;
+            if (DateTime.TryParseExact(part, StartDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime exact))
+                d = exact;
+            else
+            {
+                // century, e.g. "C16" = 1501-1600: use its middle year (1550) as the best estimate
+                Match century = Regex.Match(part, @"^C(\d{1,2})$", RegexOptions.IgnoreCase);
+                if (century.Success)
+                {
+                    int c = int.Parse(century.Groups[1].Value, CultureInfo.InvariantCulture);
+                    if (c >= 1 && c <= 21)
+                        d = new DateTime((c - 1) * 100 + 50, 1, 1);
+                }
+                else
+                {
+                    Match year = Regex.Match(part, @"\d{4}");
+                    if (year.Success)
+                    {
+                        int y = int.Parse(year.Value, CultureInfo.InvariantCulture);
+                        if (y >= 1 && y <= 9999)
+                            d = new DateTime(y, 1, 1);
+                    }
+                }
+            }
+            if (d.HasValue && (earliest == null || d < earliest))
+                earliest = d;
+        }
+        return earliest;
     }
 
     public float NetInternalSurface
@@ -467,7 +539,7 @@ public class Building : CityObject
             height = prev_height;
         if (netInternalSurface <= 0)
             netInternalSurface = prevNetInternalSurface;
-        if (nFloors < 1)
+        if (nFloors <= 0f)
             nFloors = prevNFloors;
         if (width <= 0)
             width = prevWidth;
@@ -568,6 +640,20 @@ public class Building : CityObject
             }
         }
         prev_height = height;
+
+        // the roof validates itself against this building's height: let it re-check after any change here
+        if (TryGetComponent(out Roof roof))
+            roof.enabled = true;
+        // nothing above changes on its own, so run once after Start, then sleep until OnValidate (an Inspector
+        // edit) re-enables this - avoids one Update per building every frame. Exception: a picture-based
+        // height seen from the controller's position follows the player, so that one keeps updating
+        enabled = predMethod == PredictionMethod.Picture && useControllerPos;
+    }
+
+    // called by the Editor when a field of this component is edited in the Inspector
+    void OnValidate()
+    {
+        enabled = true;
     }
 
     private void CalculateMergedSides()
@@ -927,9 +1013,13 @@ public class Building : CityObject
         UpdateMaterial();
         if (color != Color.clear)
             UpdateColor(color);
-        // Add a canvas and text fields for node positions and miscellanous infos
-        Text t = cityObj.AddComponent<Text>();
-        t.text = GetNodePositionsText();
+        // Add a text field for node positions (debug only: a Text + CanvasRenderer per object adds up to a lot
+        // of memory on a city-sized extract). Reuses the string already built for the Inspector
+        if (osmObj.Loader.Main.addDebugText)
+        {
+            Text t = cityObj.AddComponent<Text>();
+            t.text = trueNodePositions ?? GetNodePositionsText();
+        }
         if (osmObj.Loader.Main.hideMeshInHierarchy)
             cityObj.hideFlags = HideFlags.HideInHierarchy;
         cityObj.transform.SetParent(transform);

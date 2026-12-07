@@ -1,6 +1,7 @@
 ﻿using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using UnityEditor.Experimental.GraphView;
 using UnityEditor.ProBuilder;
 using UnityEngine;
@@ -49,6 +50,8 @@ public abstract class CityObject : MonoBehaviour
     public IList<Vector3> MeshPos => mesh.positions;
     public bool IsMeshCreated { get; protected set; }
     public bool IsVisible { get; protected set; }
+    //whether this kind of city object gets a MeshCollider (see Main.addBuildingColliders/addHighwayColliders)
+    protected virtual bool UseMeshCollider => true;
 
 
     //attributs qualitatifs
@@ -409,7 +412,7 @@ public abstract class CityObject : MonoBehaviour
 
     protected void AddMeshCollider()
     {
-        if (mesh == null)
+        if (mesh == null || !UseMeshCollider)
             return;
         mesh.gameObject.AddComponent<MeshCollider>();
         EditorMeshUtility.RebuildColliders(mesh);
@@ -618,24 +621,25 @@ public abstract class CityObject : MonoBehaviour
         }
         else
         {
-            string text = "";
+            // StringBuilder rather than string += in a loop, which re-copied the whole string for every node
+            StringBuilder text = new StringBuilder();
             foreach (Node node in osmObj.SubNodes)
             {
-                text += $"id={node.Id} lat={node.Latitude} lon={node.Longitude}\n";
+                text.Append("id=").Append(node.Id).Append(" lat=").Append(node.Latitude).Append(" lon=").Append(node.Longitude).Append('\n');
             }
-            return text;
+            return text.ToString();
         }
     }
 
     protected string GetMiscellaneous()
     {
-        string text = "";
+        StringBuilder text = new StringBuilder();
         foreach (var tag in osmObj.Element.Tags)
         {
             if (tag.Key != "name" && tag.Key != "amenity" && tag.Key != "source" && tag.Key != "surface" && tag.Key != "ele" && tag.Key != "building" && tag.Key != "height")
-                text += $"{tag.Key} = {tag.Value}\n";
+                text.Append(tag.Key).Append(" = ").Append(tag.Value).Append('\n');
         }
-        return text;
+        return text.ToString();
     }
 
     public static float ComputeDist(Vector3 pos1, Vector3 pos2)

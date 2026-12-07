@@ -55,7 +55,9 @@ public class Roof : MonoBehaviour
     private Material prevMat;
     private Color prevColor;
     private RoofShape prevShape;
-    private bool prevIsAcross;
+    //true when the mesh was built from the building's real footprint (flat roof), i.e. it is already in world
+    //orientation and must not be rotated like the axis-aligned generated shapes (prism, plane...)
+    private bool prevIsAcross, isFootprintMesh;
 
     public RoofShape Shape
     {
@@ -329,7 +331,7 @@ public class Roof : MonoBehaviour
             prevHipLength = hipLength;
         }
 
-        if (direction != prevDirection) {
+        if (direction != prevDirection && !isFootprintMesh) {
             // Update the mesh rotation
             float preAngle;
             if (shape != RoofShape.Flat && shape != RoofShape.Dome && Length == building.Length)
@@ -350,6 +352,16 @@ public class Roof : MonoBehaviour
         prev_height = height;
         prevHeight = Height;
         prevSlope = slope;
+
+        // nothing above changes on its own: run once after Start, then sleep until OnValidate (an Inspector
+        // edit) or the building's own Update re-enables this - avoids one Update per roof every frame
+        enabled = false;
+    }
+
+    // called by the Editor when a field of this component is edited in the Inspector
+    void OnValidate()
+    {
+        enabled = true;
     }
 
     public void SetBuilding(Building building)
@@ -371,6 +383,7 @@ public class Roof : MonoBehaviour
 
     private void UpdateShape() {
         float width = SideWidth, length = SideLength;
+        isFootprintMesh = false;    // set again by CreateFlatRoofMesh if this is a footprint-based flat roof
         switch (shape)
         {
             case RoofShape.Gabled:
@@ -450,7 +463,8 @@ public class Roof : MonoBehaviour
     private ProBuilderMesh CreateFlatRoofMesh()
     {
         Vector3[] footprint = building.GroundPositions;
-        if (footprint == null || footprint.Length < 3)
+        isFootprintMesh = footprint != null && footprint.Length >= 3;
+        if (!isFootprintMesh)
             return ShapeGenerator.GeneratePlane(PivotLocation.Center, building.Width, building.Length, 0, 0, Axis.Up);
 
         Vector3 center = (Vector3)building.Center;
@@ -928,8 +942,13 @@ public class Roof : MonoBehaviour
             pos.y = building.Height > height ? baseRef - height / 2f : baseRef + height / 2f;
         mesh.transform.position = pos;
         // Update the mesh rotation
-
-        if (building.IsParallelogram)
+        if (isFootprintMesh)
+        {
+            // built from the real footprint (relative to building.Center): already correctly oriented, and
+            // rotating it by LengthAngle on top of that twisted it off the walls
+            mesh.transform.rotation = Quaternion.identity;
+        }
+        else if (building.IsParallelogram)
         {
             float roofAngle = isAcross ? building.WidthAngle : building.LengthAngle;
             mesh.transform.rotation = Quaternion.Euler(0, roofAngle, 0);

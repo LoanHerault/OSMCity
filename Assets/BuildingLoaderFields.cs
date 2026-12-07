@@ -26,11 +26,11 @@ public class BuildingLoaderFields: LoaderFields
 
     private void Reset()
     {
-        string cityName = "luxembourg";
-        SetDefaultValues(cityName, "buildings", true);
-        trainingPath = @"F:\Buildings\" + cityName + "_training_extract.txt";
-        testPath = @"F:\Buildings\" + cityName + "_test_extract.txt";
-        heightsFile = cityName + "_heights_extract.txt";
+        string cityName = "geneva";
+        SetDefaultValues(cityName, "buildings");
+        trainingPath = @"F:\Buildings\" + cityName + "_training.txt";
+        testPath = @"F:\Buildings\" + cityName + "_test.txt";
+        heightsFile = cityName + "_heights.txt";
     }
 
 }
