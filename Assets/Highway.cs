@@ -982,10 +982,10 @@ public class Highway : CityObject
                 ActionResult act = mesh.CreateShapeFromPolygon(subDivisions.ToList(), 0.01f, false);
                 // ProBuilder's own triangulator can fail on a highly regular set of points (e.g. a long,
                 // straight ribbon evenly subdivided by ComputeSubDivisions) even though the polygon itself is
-                // perfectly valid - see CreateFanShapeFromPolygon's comment. Retry with a centroid fan
+                // perfectly valid - see CreateEarClippedShapeFromPolygon's comment. Retry with ear clipping
                 // instead of leaving an empty mesh.
                 if (!act.ToBool())
-                    act = CreateFanShapeFromPolygon(mesh, subDivisions, 0.01f, false);
+                    act = CreateEarClippedShapeFromPolygon(mesh, subDivisions, 0.01f, false);
                 mesh.DuplicateAndFlip(mesh.faces.ToArray());
                 IsVisible = act.ToBool();
             }
@@ -1085,10 +1085,10 @@ public class Highway : CityObject
         ActionResult act = mesh.CreateShapeFromPolygon(pos.ToList(), 0.01f, false);
         // ProBuilder's own triangulator can fail on a highly regular footprint (e.g. a round plaza/roundabout
         // island approximated by many evenly-spaced points) even though the polygon itself is perfectly
-        // valid - see CreateFanShapeFromPolygon's comment. Retry with a centroid fan instead of leaving an
-        // empty mesh.
+        // valid - see CreateEarClippedShapeFromPolygon's comment. Retry with ear clipping instead of leaving
+        // an empty mesh.
         if (!act.ToBool())
-            act = CreateFanShapeFromPolygon(mesh, pos, 0.01f, false);
+            act = CreateEarClippedShapeFromPolygon(mesh, pos, 0.01f, false);
         mesh.DuplicateAndFlip(mesh.faces.ToArray());
         IsVisible = act.ToBool();
         // yOffset is always 0 here (ComputeHeightTierOffset returns 0 for IsArea)

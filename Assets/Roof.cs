@@ -460,10 +460,10 @@ public class Roof : MonoBehaviour
 
         ProBuilderMesh capMesh = new GameObject().AddComponent<ProBuilderMesh>();
         ActionResult act = capMesh.CreateShapeFromPolygon(localPoints, 0.01f, false);
-        // see CreateFanShapeFromPolygon's comment (CityObject.cs) - ProBuilder's own triangulator can fail
-        // on a highly regular footprint even though the polygon itself is perfectly valid
+        // see CreateEarClippedShapeFromPolygon's comment (CityObject.cs) - ProBuilder's own triangulator can
+        // fail on some footprints even though the polygon itself is perfectly valid
         if (!act.ToBool())
-            CityObject.CreateFanShapeFromPolygon(capMesh, localPoints, 0.01f, false);
+            CityObject.CreateEarClippedShapeFromPolygon(capMesh, localPoints, 0.01f, false);
         return capMesh;
     }
 

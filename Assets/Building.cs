@@ -902,13 +902,17 @@ public class Building : CityObject
         };
         // Add a ProBuilderMesh component (ProBuilder mesh data is stored here)
         mesh = cityObj.AddComponent<ProBuilderMesh>();
+        // Drop vertices lying (almost) on a straight wall (< 1 cm off): they're invisible but make ProBuilder's
+        // triangulator fail. `positions` keeps the original outline for roofs and side computations.
+        Main main = osmObj.Loader.Main;
+        List<Vector3> outline = RemoveNearCollinearPoints(pos, .01f * Mathf.Min(main.xMeterScale, main.zMeterScale));
         // Create a mesh from the polygon shape with the real or predicted height
-        ActionResult act = mesh.CreateShapeFromPolygon(pos.ToList(), prev_height, false);
-        // ProBuilder's own triangulator can fail on a highly regular footprint (e.g. a round tower
-        // approximated by many evenly-spaced points) even though the polygon itself is perfectly valid -
-        // see CreateFanShapeFromPolygon's comment. Retry with a centroid fan instead of leaving an empty mesh.
+        ActionResult act = mesh.CreateShapeFromPolygon(outline, prev_height, false);
+        // ProBuilder's own triangulator can still fail on some valid footprints (e.g. a round tower
+        // approximated by many evenly-spaced points) - see CreateEarClippedShapeFromPolygon's comment.
+        // Retry with ear clipping instead of leaving an empty mesh.
         if (!act.ToBool())
-            act = CreateFanShapeFromPolygon(mesh, pos, prev_height, false);
+            act = CreateEarClippedShapeFromPolygon(mesh, outline, prev_height, false);
         mesh.DuplicateAndFlip(mesh.faces.ToArray());
         IsVisible = act.ToBool();
         // Add a mesh collider

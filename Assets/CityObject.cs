@@ -416,18 +416,20 @@ public abstract class CityObject : MonoBehaviour
     }
 
     //ProBuilder's own CreateShapeFromPolygon relies on a sweep-line Delaunay triangulator (Triangulation.
-    //TriangulateVertices, using the bundled Poly2Tri library) that is documented to fail on highly regular/
-    //symmetric polygons - a building or road-area footprint approximating a circle with many evenly-spaced
-    //points (e.g. a small round tower) is exactly that kind of input. The failure is silent from the
-    //caller's perspective: CreateShapeFromPolygon just returns a Failure ActionResult and clears the mesh
-    //to empty, so the GameObject still gets created/named/positioned downstream with nothing visible in it.
-    //A triangle fan from the polygon's own centroid is always a correct triangulation for any convex or
-    //star-shaped polygon - which every round/near-circular footprint is - so it sidesteps the sweep-line
-    //triangulator (and its failure mode) entirely. This mirrors CreateShapeFromPolygon's own
-    //duplicate-then-extrude sequence (see ProBuilder's AppendElements.cs) using only its public API, so a
-    //caller can use it as a drop-in retry and get equivalent geometry to what a successful call would have
-    //produced - including the same normal-facing convention (flipNormals=false faces the cap up).
-    internal static ActionResult CreateFanShapeFromPolygon(ProBuilderMesh mesh, IList<Vector3> points, float extrude, bool flipNormals)
+    //TriangulateVertices, using the bundled Poly2Tri library) that fails on some perfectly valid polygons:
+    //highly regular/symmetric ones (a round tower approximated by many evenly-spaced points, a long evenly
+    //subdivided road ribbon) and ones with vertices lying (almost) exactly on the line through their
+    //neighbours (common in OSM footprints, e.g. way 372682369 with vertices 1 mm off a straight wall). The
+    //failure is silent from the caller's perspective: CreateShapeFromPolygon just returns a Failure
+    //ActionResult and clears the mesh to empty.
+    //This fallback triangulates the ring by ear clipping instead, which is correct for ANY simple polygon,
+    //convex or not. (A centroid triangle fan was used before, but that is only valid for star-shaped
+    //polygons: on a concave footprint with wings/notches its triangles overlap, spill outside the outline
+    //and come out with mixed windings.) This mirrors CreateShapeFromPolygon's own duplicate-then-extrude
+    //sequence (see ProBuilder's AppendElements.cs) using only its public API, so a caller can use it as a
+    //drop-in retry and get equivalent geometry to what a successful call would have produced - including
+    //the same normal-facing convention (flipNormals=false faces the cap up).
+    internal static ActionResult CreateEarClippedShapeFromPolygon(ProBuilderMesh mesh, IList<Vector3> points, float extrude, bool flipNormals)
     {
         List<Vector3> ring = new List<Vector3>(points);
         if (ring.Count > 1 && ring[0] == ring[ring.Count - 1])
@@ -441,25 +443,12 @@ public abstract class CityObject : MonoBehaviour
             return new ActionResult(ActionResult.Status.NoChange, "Too Few Points");
         }
 
-        Vector3 centroid = Vector3.zero;
-        foreach (var p in ring)
-            centroid += p;
-        centroid /= n;
-
-        List<Vector3> vertices = new List<Vector3> { centroid };
-        vertices.AddRange(ring);
-        // wound one fixed way (arbitrary - the actual resulting winding depends on the ring's own point
-        // order, which callers don't guarantee any particular handedness for) and corrected below by
-        // checking the ACTUAL resulting normal, rather than assuming this order faces a particular way:
-        // hand-picking a "should be correct" winding here was tried first and got it backwards for this
-        // ring's ordering, silently extruding the whole shape underground instead of up
-        List<int> indexes = new List<int>();
-        for (int i = 0; i < n; i++)
-        {
-            indexes.Add(0); indexes.Add(1 + i); indexes.Add(1 + (i + 1) % n);
-        }
-        Face capFace = new Face(indexes.ToArray());
-        mesh.RebuildWithPositionsAndFaces(vertices, new Face[] { capFace });
+        // all triangles come out with one consistent winding; whether that faces up or down depends on
+        // the ring's own point order (callers don't guarantee a handedness), so it is corrected below by
+        // checking the ACTUAL resulting normal rather than assuming one
+        int[] indexes = TriangulateEarClipping(ring);
+        Face capFace = new Face(indexes);
+        mesh.RebuildWithPositionsAndFaces(ring, new Face[] { capFace });
 
         // same check CreateShapeFromPolygon itself uses internally (see ProBuilder's AppendElements.cs):
         // flipNormals=false should face the cap toward the mesh's own up, so reverse it if it doesn't
@@ -485,7 +474,139 @@ public abstract class CityObject : MonoBehaviour
 
         mesh.ToMesh();
         mesh.Refresh();
-        return new ActionResult(ActionResult.Status.Success, "Create Polygon Shape (fan fallback)");
+        return new ActionResult(ActionResult.Status.Success, "Create Polygon Shape (ear clipping fallback)");
+    }
+
+    //Ear-clipping triangulation of a simple (non self-intersecting) polygon ring, convex or concave. The
+    //ring is projected onto its own best-fit plane (Newell normal), so it works for horizontal footprints
+    //as well as any other planar orientation. Returns triangle indexes into ring, all with the same winding.
+    internal static int[] TriangulateEarClipping(IList<Vector3> ring)
+    {
+        int n = ring.Count;
+        List<int> tris = new List<int>((n - 2) * 3);
+        if (n < 3)
+            return tris.ToArray();
+
+        // Newell normal of the ring, then an orthonormal (u, v) basis of the plane it spans
+        Vector3 normal = Vector3.zero;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 a = ring[i], b = ring[(i + 1) % n];
+            normal.x += (a.y - b.y) * (a.z + b.z);
+            normal.y += (a.z - b.z) * (a.x + b.x);
+            normal.z += (a.x - b.x) * (a.y + b.y);
+        }
+        if (normal.sqrMagnitude < 1e-12f)
+            normal = Vector3.up;
+        normal.Normalize();
+        Vector3 u = Vector3.Cross(normal, Mathf.Abs(normal.y) < .9f ? Vector3.up : Vector3.right).normalized;
+        Vector3 v = Vector3.Cross(normal, u);
+
+        // 2D coordinates relative to the first point, in double precision for the orientation tests
+        double[] xs = new double[n], ys = new double[n];
+        double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 d = ring[i] - ring[0];
+            xs[i] = Vector3.Dot(d, u);
+            ys[i] = Vector3.Dot(d, v);
+            minX = System.Math.Min(minX, xs[i]); maxX = System.Math.Max(maxX, xs[i]);
+            minY = System.Math.Min(minY, ys[i]); maxY = System.Math.Max(maxY, ys[i]);
+        }
+        double extent = System.Math.Max(maxX - minX, maxY - minY);
+        double eps = extent * extent * 1e-12;   // area tolerance for "collinear"
+
+        // work on a CCW list of remaining vertex indexes
+        double area2 = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int j = (i + 1) % n;
+            area2 += xs[i] * ys[j] - xs[j] * ys[i];
+        }
+        List<int> rem = new List<int>(n);
+        for (int i = 0; i < n; i++)
+            rem.Add(area2 >= 0 ? i : n - 1 - i);
+
+        double Cross(int a, int b, int c) =>
+            (xs[b] - xs[a]) * (ys[c] - ys[a]) - (ys[b] - ys[a]) * (xs[c] - xs[a]);
+
+        bool IsEar(int ip, int ic, int inx)
+        {
+            if (Cross(ip, ic, inx) <= eps)
+                return false;   // reflex or collinear tip
+            foreach (int k in rem)
+            {
+                if (k == ip || k == ic || k == inx)
+                    continue;
+                // a vertex sharing a position with the triangle's corners can't block it
+                if ((xs[k] == xs[ip] && ys[k] == ys[ip]) || (xs[k] == xs[ic] && ys[k] == ys[ic]) || (xs[k] == xs[inx] && ys[k] == ys[inx]))
+                    continue;
+                // inside or on the boundary (incl. on the diagonal ip-inx) blocks this ear
+                if (Cross(ip, ic, k) >= -eps && Cross(ic, inx, k) >= -eps && Cross(inx, ip, k) >= -eps)
+                    return false;
+            }
+            return true;
+        }
+
+        int guard = 0;
+        int idx = 0;
+        while (rem.Count > 3 && guard < rem.Count)
+        {
+            int m = rem.Count;
+            int ip = rem[(idx - 1 + m) % m], ic = rem[idx % m], inx = rem[(idx + 1) % m];
+            if (IsEar(ip, ic, inx))
+            {
+                tris.Add(ip); tris.Add(ic); tris.Add(inx);
+                rem.RemoveAt(idx % m);
+                guard = 0;
+                // stay at the same position: the next vertex has shifted into it
+                idx = idx % rem.Count;
+            }
+            else
+            {
+                idx = (idx + 1) % m;
+                guard++;
+            }
+        }
+        // no proper ear left (degenerate input, e.g. collinear runs or slight self-overlap): clip whatever
+        // remains as a fan of the remaining vertices so no part of the outline is dropped
+        for (int i = 1; i + 1 < rem.Count; i++)
+        {
+            tris.Add(rem[0]); tris.Add(rem[i]); tris.Add(rem[i + 1]);
+        }
+        return tris.ToArray();
+    }
+
+    //Drops vertices lying within `tolerance` (world units) of the straight line through their kept
+    //neighbours, plus consecutive near-duplicates. Such vertices add nothing visible to a footprint but are
+    //a known trigger for ProBuilder's Poly2Tri triangulator failing (see CreateEarClippedShapeFromPolygon).
+    internal static List<Vector3> RemoveNearCollinearPoints(IList<Vector3> points, float tolerance)
+    {
+        List<Vector3> ring = new List<Vector3>(points);
+        if (ring.Count > 1 && ring[0] == ring[ring.Count - 1])
+            ring.RemoveAt(ring.Count - 1);
+        bool removed = true;
+        while (removed && ring.Count > 3)
+        {
+            removed = false;
+            for (int i = 0; i < ring.Count && ring.Count > 3; i++)
+            {
+                Vector3 prev = ring[(i - 1 + ring.Count) % ring.Count];
+                Vector3 cur = ring[i];
+                Vector3 next = ring[(i + 1) % ring.Count];
+                Vector3 dir = next - prev;
+                float dist = dir.sqrMagnitude < 1e-12f
+                    ? Vector3.Distance(cur, prev)
+                    : Vector3.Cross(dir.normalized, cur - prev).magnitude;
+                if (dist < tolerance || Vector3.Distance(cur, prev) < tolerance)
+                {
+                    ring.RemoveAt(i);
+                    removed = true;
+                    i--;
+                }
+            }
+        }
+        return ring;
     }
 
     protected string GetNodePositionsText()
