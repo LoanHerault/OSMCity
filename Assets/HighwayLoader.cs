@@ -48,11 +48,11 @@ public class HighwayLoader : Loader
     {
         // built lazily, on first query, rather than eagerly at the end of HighwayLoader.Start(): Main and
         // HighwayLoader are components on separate GameObjects, so Unity does not guarantee Main.Start() (which
-        // sets terrainCenterCoords) runs before HighwayLoader.Start() - building eagerly there race-lost against
-        // that and indexed every segment using a still-zero terrainCenterCoords (raw, uncentered earth
+        // sets terrainCenterX/Z) runs before HighwayLoader.Start() - building eagerly there race-lost against
+        // that and indexed every segment using a still-zero terrainCenterX/Z (raw, uncentered earth
         // coordinates). The first real query only ever happens from inside a dynamically-created Highway's own
         // Start(), which Unity defers to a later pass - by then every other Start() call, Main's included, has
-        // already run, so terrainCenterCoords is guaranteed final by this point.
+        // already run, so terrainCenterX/Z is guaranteed final by this point.
         if (waySegmentGrid == null)
             BuildWaySegmentGrid();
         int cx = Mathf.FloorToInt(pos.x / MaxPostToWayDistance);

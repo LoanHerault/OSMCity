@@ -82,7 +82,7 @@ public class Main : MonoBehaviour
     public long destID;
 
     private double terrainCenterLon, terrainCenterLat;      //the longitude/latitude of the center of the terrain
-    private Vector3 terrainCenterCoords;        //the earth coordinates of the center of the terrain
+    private double terrainCenterX, terrainCenterZ;        //the earth coordinates of the center of the terrain (double: see GetTerrainCoords)
     private TerrainGenerator terrain;
     private Boundaries terrainBounds;
     private Text coordsText, distFromDest;
@@ -204,7 +204,7 @@ public class Main : MonoBehaviour
 
         terrainCenterLon = (terrainBounds.MaxLon + terrainBounds.MinLon) / 2;
         terrainCenterLat = (terrainBounds.MaxLat + terrainBounds.MinLat) / 2;
-        terrainCenterCoords = GetEarthCoords(terrainCenterLat, terrainCenterLon);
+        (terrainCenterX, terrainCenterZ) = GetEarthCoords(terrainCenterLat, terrainCenterLon);
 
         Vector3 maxCoords = GetTerrainCoords(terrainBounds.MaxLat, terrainBounds.MaxLon);
         Vector3 minCoords = GetTerrainCoords(terrainBounds.MinLat, terrainBounds.MinLon);
@@ -260,29 +260,34 @@ public class Main : MonoBehaviour
 
     public Vector3 GetTerrainCoords(double lat, double lon)
     {
-        Vector3 terrainCoords = GetEarthCoords(lat, lon) - terrainCenterCoords;
-        return new Vector3(terrainCoords.x, terrainHeight, terrainCoords.z);
+        // Subtract the terrain center in double precision, and only then narrow to float: earth coordinates
+        // are millions of meters (z ~ 5,100,000 at Geneva's latitude), where a float's resolution is 0.5m on
+        // z (and ~6cm on x). Narrowing first snapped every node to that grid - distorting all geometry, and
+        // collapsing short ways (e.g. a 0.36m sidewalk stub) to a single point, i.e. a degenerate mesh
+        (double x, double z) = GetEarthCoords(lat, lon);
+        return new Vector3((float)(x - terrainCenterX), terrainHeight, (float)(z - terrainCenterZ));
     }
 
-    private Vector3 GetEarthCoords(double lat, double lon)
+    private (double x, double z) GetEarthCoords(double lat, double lon)
     {
         // lat == double.NaN is always false (NaN compares unequal to everything, including itself, under
         // IEEE 754) - this guard never actually caught a NaN input, letting it reach
         // Mathf.RoundToInt(NaN) below, which produces int.MinValue and crashes GetRange with a negative count
         if (double.IsNaN(lat) || double.IsNaN(lon))
-            return Vector3.zero;
+            return (0d, 0d);
         int intLat = Mathf.RoundToInt(Mathf.Abs((float)lat));
         double avgDist = LatDegDistsDict.Values.ToList().GetRange(0, intLat + 1).Average();
         double zMeter = lat * avgDist ;
         double xMeter = lon * EarthCircum / 360d ;
         double x = xMeter * xMeterScale;
         double z = zMeter * zMeterScale;
-        return new Vector3((float)x, 0, (float)z);
+        return (x, z);
     }
 
     public float DistFromNullIsland(double lat, double lon)
     {
-        return GetEarthCoords(lat, lon).magnitude;
+        (double x, double z) = GetEarthCoords(lat, lon);
+        return (float)Math.Sqrt(x * x + z * z);
     }
 
 }

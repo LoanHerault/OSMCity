@@ -52,6 +52,7 @@ public class Building : CityObject
     public PredictionMethod predMethod;
 
     private static readonly string[] StartDateFormats = { "yyyy", "yyyy-MM", "yyyy-MM-dd" };
+    private const double AxisToleranceDeg = 5d, ParallelToleranceDeg = 10d, MainWallMinShare = .25d;
     private float prevNFloors = 1f, prevHeight, prev_height, prevNetInternalSurface;
     private float? heightCache, levelsTagValue;
     private bool prevIsWidth = true, prevUseMarker = true, prevUseControllerPos = false;
@@ -60,12 +61,28 @@ public class Building : CityObject
     private int prevNPixelsEdge = 20, pictureWidth, pictureHeight;
     private Texture2D prevPicture;
     private Vector3[] positions;
-    private List<float> mergedSideLengths;
-    private List<Vector3> mergedSideVectors;
     private bool isUnderground, isLevelsTagParsed;
+    private OrientedRect? orientedBounds;
+    private bool isOrientedBoundsComputed;
     public bool IsUnderground => isUnderground;
     public Vector3[] GroundPositions => positions;
     protected override bool UseMeshCollider => osmObj.Loader.Main.addBuildingColliders;
+
+    //the rectangle spanned by the building's main walls, aligned on its main axis - see ComputeOrientedBounds.
+    //null for a node building or a relation (multi-polygon) one, which have no single footprint ring
+    public OrientedRect? OrientedBounds
+    {
+        get
+        {
+            if (!isOrientedBoundsComputed && positions != null)
+            {
+                isOrientedBoundsComputed = true;
+                Main main = osmObj.Loader.Main;
+                orientedBounds = ComputeOrientedBounds(positions, .5f * Mathf.Min(main.xMeterScale, main.zMeterScale));
+            }
+            return orientedBounds;
+        }
+    }
 
     //attributs cadastres
     public float NFloors
@@ -246,119 +263,163 @@ public class Building : CityObject
         }
     }
 
-    public float LongestSide
+    public readonly struct OrientedRect
     {
-        get
+        public OrientedRect(float angle, float length, float width, Vector3 center, float fillRatio)
         {
-            // Find longest merged side
-            return mergedSideLengths.Count > 0 ? mergedSideLengths.Max() : float.NaN;
+            Angle = angle;
+            Length = length;
+            Width = width;
+            Center = center;
+            FillRatio = fillRatio;
         }
+
+        public float Angle { get; }         //bearing of the long axis, in degrees clockwise from +z (north), in [0, 180)
+        public float Length { get; }        //extent along the long axis
+        public float Width { get; }         //extent across the long axis
+        public Vector3 Center { get; }
+        public float FillRatio { get; }     //footprint area / area of the axis-aligned rectangle around all its corners (1 for a rectangle, ~0.5 for an L)
     }
 
-    public float ShortestSide
+    //Finds the rectangle a building's roof should cover:
+    //1. main axis: every wall votes for its own direction, folded into [0°, 90°) (a wall and its perpendicular
+    //   walls belong to the same axis pair), weighted by its length - so a 50m façade outvotes any number of
+    //   small protrusion/chamfer walls. The winner is refined to the length-weighted mean of the walls within
+    //   AxisToleranceDeg of it.
+    //2. extents: across the axis, the walls parallel to it are grouped by offset (within clusterTol); on each
+    //   side, the outermost group whose walls add up to MainWallMinShare of the building's length is kept as
+    //   that side's main façade line - shallower protrusions/recesses beyond it are ignored. Same along the
+    //   axis with the end walls. A side with no such group falls back to the outermost corner.
+    //The long axis is whichever of the two resulting extents is longer.
+    internal static OrientedRect? ComputeOrientedBounds(IList<Vector3> pts, float clusterTol)
     {
-        get
+        int n = pts?.Count ?? 0;
+        if (n < 3)
+            return null;
+        Vector3 origin = pts[0];
+        double[] bearing = new double[n], length = new double[n];
+        for (int i = 0; i < n; i++)
         {
-            // Find shortest merged side
-            return mergedSideLengths.Count > 0 ? mergedSideLengths.Min() : float.NaN;
+            Vector3 e = pts[(i + 1) % n] - pts[i];
+            length[i] = System.Math.Sqrt(e.x * e.x + e.z * e.z);
+            bearing[i] = System.Math.Atan2(e.x, e.z) * Mathf.Rad2Deg;
         }
-    }
 
-    public bool IsParallelogram
-    {
-        get
+        // 1. main axis
+        int best = -1;
+        double bestScore = 0d;
+        for (int i = 0; i < n; i++)
         {
-            if (positions != null && positions.Length >= 4)
+            if (length[i] <= 0d)
+                continue;
+            double score = 0d;
+            for (int j = 0; j < n; j++)
+                if (AngleDiff(bearing[i], bearing[j], 90d) < AxisToleranceDeg)
+                    score += length[j];
+            if (score > bestScore)
             {
-                // Find corner vertices (skip intermediate ones that are collinear)
-                List<Vector3> cornerPositions = new List<Vector3>();
-                float collinearTolerance = 1f; // tolerance for detecting collinear points
-
-                for (int i = 0; i < positions.Length; i++)
-                {
-                    int prevIdx = (i - 1 + positions.Length) % positions.Length;
-                    int nextIdx = (i + 1) % positions.Length;
-
-                    Vector3 edgeBefore = positions[i] - positions[prevIdx];
-                    Vector3 edgeAfter = positions[nextIdx] - positions[i];
-
-                    float angle = Vector3.Angle(edgeBefore, edgeAfter);
-
-                    // If angle ≈ 180°, vertex is intermediate/collinear - skip it
-                    if (Mathf.Abs(angle - 180f) > collinearTolerance)
-                    {
-                        cornerPositions.Add(positions[i]);
-                    }
-                }
-
-                // We should have exactly 4 corners for a parallelogram
-                if (cornerPositions.Count != 4)
-                {
-                    return false;
-                }
-
-                // Calculate angles between the 4 corners
-                Vector3 v1 = cornerPositions[1] - cornerPositions[0];
-                Vector3 v2 = cornerPositions[2] - cornerPositions[1];
-                Vector3 v3 = cornerPositions[3] - cornerPositions[2];
-                Vector3 v4 = cornerPositions[0] - cornerPositions[3];  // Close the polygon
-
-                // For a parallelogram, opposite sides must be parallel
-                // Parallel = dot product of normalized vectors ≈ ±1
-                float dot13 = Mathf.Abs(Vector3.Dot(v1.normalized, v3.normalized));  // Opposite sides 1 & 3
-                float dot24 = Mathf.Abs(Vector3.Dot(v2.normalized, v4.normalized));  // Opposite sides 2 & 4
-
-                float parallelTolerance = 0.99f; // dot product threshold for parallel sides
-
-                bool isParallelogram =
-                    dot13 > parallelTolerance &&  // Sides 1 and 3 are parallel
-                    dot24 > parallelTolerance;    // Sides 2 and 4 are parallel
-
-                return isParallelogram;
+                bestScore = score;
+                best = i;
             }
-            return false;
         }
+        if (best < 0)
+            return null;
+        // mean of directions modulo 90°: average the unit vectors of 4x the angles
+        double sx = 0d, sy = 0d;
+        for (int j = 0; j < n; j++)
+        {
+            if (AngleDiff(bearing[best], bearing[j], 90d) < AxisToleranceDeg)
+            {
+                double a = 4d * bearing[j] * Mathf.Deg2Rad;
+                sx += length[j] * System.Math.Cos(a);
+                sy += length[j] * System.Math.Sin(a);
+            }
+        }
+        double axis = System.Math.Atan2(sy, sx) * Mathf.Rad2Deg / 4d;
+        axis = (axis % 90d + 90d) % 90d;
+
+        // 2. extents, in the (u: along axis, v: across it) frame
+        double rad = axis * Mathf.Deg2Rad;
+        Vector3 u = new Vector3((float)System.Math.Sin(rad), 0f, (float)System.Math.Cos(rad));
+        Vector3 v = new Vector3(u.z, 0f, -u.x);
+        double[] s = new double[n], t = new double[n];
+        double sMin = double.MaxValue, sMax = double.MinValue, tMin = double.MaxValue, tMax = double.MinValue;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 p = pts[i] - origin;
+            s[i] = Vector3.Dot(p, u);
+            t[i] = Vector3.Dot(p, v);
+            sMin = System.Math.Min(sMin, s[i]); sMax = System.Math.Max(sMax, s[i]);
+            tMin = System.Math.Min(tMin, t[i]); tMax = System.Math.Max(tMax, t[i]);
+        }
+        if (sMax - sMin <= 0d || tMax - tMin <= 0d)
+            return null;
+        List<(double offset, double weight)> alongWalls = new List<(double, double)>(), endWalls = new List<(double, double)>();
+        for (int i = 0; i < n; i++)
+        {
+            int k = (i + 1) % n;
+            if (AngleDiff(bearing[i], axis, 180d) < ParallelToleranceDeg)
+                alongWalls.Add(((t[i] + t[k]) / 2d, System.Math.Abs(s[k] - s[i])));
+            else if (AngleDiff(bearing[i], axis + 90d, 180d) < ParallelToleranceDeg)
+                endWalls.Add(((s[i] + s[k]) / 2d, System.Math.Abs(t[k] - t[i])));
+        }
+        (double tLo, double tHi) = MainWallLines(alongWalls, MainWallMinShare * (sMax - sMin), tMin, tMax, clusterTol);
+        (double sLo, double sHi) = MainWallLines(endWalls, MainWallMinShare * (tMax - tMin), sMin, sMax, clusterTol);
+
+        double alongExtent = sHi - sLo, acrossExtent = tHi - tLo;
+        Vector3 center = origin + u * (float)((sLo + sHi) / 2d) + v * (float)((tLo + tHi) / 2d);
+        double area = 0d;
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 a = pts[i] - origin, b = pts[(i + 1) % n] - origin;
+            area += (double)a.x * b.z - (double)b.x * a.z;
+        }
+        float fillRatio = (float)(System.Math.Abs(area) / 2d / ((sMax - sMin) * (tMax - tMin)));
+        if (alongExtent >= acrossExtent)
+            return new OrientedRect((float)axis, (float)alongExtent, (float)acrossExtent, center, fillRatio);
+        return new OrientedRect((float)((axis + 90d) % 180d), (float)acrossExtent, (float)alongExtent, center, fillRatio);
     }
 
-    public float LengthAngle
+    //smallest difference between two directions, both taken modulo period (180°: a line, 90°: a line and its perpendicular)
+    private static double AngleDiff(double a, double b, double period)
     {
-        get
-        {
-            if (mergedSideLengths.Count > 0 && mergedSideVectors.Count > 0)
-            {
-                int ind = mergedSideLengths.IndexOf(LongestSide);
-                Vector3 longestSideVec = ind >= 0 && ind < mergedSideVectors.Count ? mergedSideVectors[ind] : Vector3.zero;
-
-                if (longestSideVec == Vector3.zero)
-                {
-                    return 0.0f;
-                }
-
-                float angle = Mathf.Atan2(longestSideVec.x, longestSideVec.z);
-                if (angle < 0)
-                    angle += Mathf.PI * 2;  // Normalize to [0, 2π]
-                if (angle >= Mathf.PI)
-                    angle -= Mathf.PI;
-                return angle * Mathf.Rad2Deg;
-            }
-            return 0.0f;
-        }
+        double d = System.Math.Abs(a - b) % period;
+        return System.Math.Min(d, period - d);
     }
 
-    public float WidthAngle
+    //on each side of [min, max], the outermost group of walls (offsets within tol of each other) whose summed
+    //weight reaches minWeight - stopping at the middle; a side with no such group keeps the raw min/max
+    private static (double lo, double hi) MainWallLines(List<(double offset, double weight)> walls, double minWeight, double min, double max, double tol)
     {
-        get
+        walls.Sort((a, b) => a.offset.CompareTo(b.offset));
+        double mid = (min + max) / 2d, lo = min, hi = max;
+        for (int i = 0; i < walls.Count && walls[i].offset < mid; )
         {
-            if (mergedSideLengths.Count > 0 && mergedSideVectors.Count > 0)
+            int j = i;
+            double weight = 0d;
+            while (j < walls.Count && walls[j].offset - walls[i].offset <= tol)
+                weight += walls[j++].weight;
+            if (weight >= minWeight)
             {
-                float angle = LengthAngle + 90f;  // Perpendicular to the length angle
-                // Normalize to [0, 180) to match LengthAngle range
-                if (angle >= 180f)
-                    angle -= 180f;
-                return angle;
+                lo = walls[i].offset;
+                break;
             }
-            return 90f;
+            i = j;
         }
+        for (int i = walls.Count - 1; i >= 0 && walls[i].offset > mid; )
+        {
+            int j = i;
+            double weight = 0d;
+            while (j >= 0 && walls[i].offset - walls[j].offset <= tol)
+                weight += walls[j--].weight;
+            if (weight >= minWeight)
+            {
+                hi = walls[i].offset;
+                break;
+            }
+            i = j;
+        }
+        return (lo, hi);
     }
 
     //attributs qualitatifs relatifs aux bâtiments
@@ -514,7 +575,6 @@ public class Building : CityObject
         {
             if (isUnderground)
                 cityObj.transform.position -= new Vector3(0, prev_height, 0);
-            CalculateMergedSides();
             if (osmObj.Element.Tags.ContainsKey("roof:shape"))
                 CreateRoof();
             else
@@ -654,75 +714,6 @@ public class Building : CityObject
     void OnValidate()
     {
         enabled = true;
-    }
-
-    private void CalculateMergedSides()
-    {
-        mergedSideLengths = new List<float>();
-        mergedSideVectors = new List<Vector3>();
-        if (positions != null && positions.Length > 2)
-        {
-            float currentSideLength = 0f;
-            Vector3 currentSideDirection = Vector3.zero;
-            Vector3 currentSideVector = Vector3.zero;
-
-            // Loop through all edges including the closing edge (wrapping around)
-            for (int i = 0; i < positions.Length; i++)
-            {
-                int nextIdx = (i + 1) % positions.Length; // Wraps to 0 at the end
-                Vector3 edgeVec = positions[nextIdx] - positions[i];
-                float edgeDist = edgeVec.magnitude;
-
-                if (i == 0)
-                {
-                    // First edge - initialize
-                    currentSideLength = edgeDist;
-                    currentSideDirection = edgeVec.normalized;
-                    currentSideVector = edgeVec;
-                }
-                else
-                {
-                    // Check if parallel to current side (same direction)
-                    float dotProduct = Vector3.Dot(edgeVec.normalized, currentSideDirection);
-
-                    if (dotProduct > 0.99f) // Higher tolerance for parallel edges
-                    {
-                        currentSideLength += edgeDist;
-                        currentSideVector += edgeVec;
-                    }
-                    else
-                    {
-                        // Direction changed, save current merged side and start new one
-                        mergedSideLengths.Add(currentSideLength);
-                        mergedSideVectors.Add(currentSideVector);
-
-                        currentSideLength = edgeDist;
-                        currentSideDirection = edgeVec.normalized;
-                        currentSideVector = edgeVec;
-                    }
-                }
-            }
-
-            // After loop: check if last accumulated side merges with the first side
-            if (mergedSideLengths.Count > 0 && mergedSideVectors.Count > 0)
-            {
-                Vector3 firstEdgeDirection = (positions[1] - positions[0]).normalized;
-                float dotProductLastToFirst = Vector3.Dot(currentSideDirection, firstEdgeDirection);
-
-                if (dotProductLastToFirst > 0.99f)
-                {
-                    // Last side and first side are parallel - merge them
-                    mergedSideLengths[0] += currentSideLength;
-                    mergedSideVectors[0] += currentSideVector;
-                }
-                else
-                {
-                    // Last side is separate
-                    mergedSideLengths.Add(currentSideLength);
-                    mergedSideVectors.Add(currentSideVector);
-                }
-            }
-        }
     }
 
     private float GetHeight(PredictionMethod method)

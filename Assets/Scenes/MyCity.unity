@@ -405,7 +405,7 @@ MonoBehaviour:
   hideMeshInHierarchy: 0
   addDebugText: 0
   addBuildingColliders: 1
-  addHighwayColliders: 0
+  addHighwayColliders: 1
   destID: 0
 --- !u!4 &505268860
 Transform:

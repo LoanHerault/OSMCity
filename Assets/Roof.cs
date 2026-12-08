@@ -58,6 +58,12 @@ public class Roof : MonoBehaviour
     //true when the mesh was built from the building's real footprint (flat roof), i.e. it is already in world
     //orientation and must not be rotated like the axis-aligned generated shapes (prism, plane...)
     private bool prevIsAcross, isFootprintMesh;
+    //the rectangle spanned by the building's main walls, on its main axis (null for a node building)
+    private Building.OrientedRect? Box => building.OrientedBounds;
+    //below this footprint/rectangle area ratio (an L, U or T shaped building...), any prism-based roof would
+    //overhang the footprint badly - a flat roof following the real footprint is built instead
+    private const float MinFillRatioForShapedRoof = .65f;
+    private bool UsesFootprintFallback => shape != RoofShape.None && shape != RoofShape.Flat && Box.HasValue && Box.Value.FillRatio < MinFillRatioForShapedRoof;
 
     public RoofShape Shape
     {
@@ -156,50 +162,34 @@ public class Roof : MonoBehaviour
         }
     }
 
-    //Along: ridge is perpendicular to the shortest side of the roof, across: ridge is perpendicular to the longest side of the roof
+    //Along: ridge is parallel to the building's main axis (its longest main walls), across: perpendicular to it
     //Ridge is always perpendicular to the Width
     public float Width
     {
         get
         {
+            // a footprint's lat/lon bounding box is only meaningful for a north/south-aligned building: for any
+            // other orientation it's far too large (a 113m x 17m building at 129° has a 95m x 80m box)
+            if (Box.HasValue)
+                return isAcross ? Box.Value.Length : Box.Value.Width;
             return isAcross ? Mathf.Max(building.Length, building.Width) : Mathf.Min(building.Length, building.Width);
         }
     }
 
-    //Along: ridge is parallel to the longest side of the roof, across: ridge is parallel to the shortest side of the roof
     //Ridge is always parallel to the Length
     public float Length
     {
         get
         {
+            if (Box.HasValue)
+                return isAcross ? Box.Value.Width : Box.Value.Length;
             return isAcross ? Mathf.Min(building.Length, building.Width) : Mathf.Max(building.Length, building.Width);
         }
     }
 
-    public float SideWidth
-    {
-        get
-        {
-            if (!building.IsParallelogram)
-                return Width;
-            float width = isAcross ? building.LongestSide : building.ShortestSide;
-            // width != float.NaN is always true (NaN compares unequal to everything, including itself under
-            // IEEE 754) - that silently defeated this fallback for exactly the buildings it exists to catch
-            // (e.g. a round/many-cornered footprint where mergedSideLengths ends up empty)
-            return !float.IsNaN(width) ? width : Width;
-        }
-    }
+    public float SideWidth => Width;
 
-    public float SideLength
-    {
-        get
-        {
-            if (!building.IsParallelogram)
-                return Length;
-            float length = isAcross ? building.ShortestSide : building.LongestSide;
-            return !float.IsNaN(length) ? length : Length;
-        }
-    }
+    public float SideLength => Length;
 
     public float Height
     {
@@ -258,7 +248,18 @@ public class Roof : MonoBehaviour
         // Add a material
         if (RoofMaterial == null)
             material = BuildingLoader.DefRoofMat;
-        prevMat = material; prevColor = RoofColor; prevHeight = Height; prev_height = prevHeight; prevIsAcross = Orientation; prevSlope = Angle; prevDirection = Direction; prevShape = Shape;
+        prevMat = material; prevColor = RoofColor; prevIsAcross = Orientation; prevDirection = Direction; prevShape = Shape;
+        // a skillion tagged with the direction its slope faces but no roof:orientation: pick the orientation
+        // that direction implies (its slope faces across its ridge - so a slope facing along the main axis
+        // means a ridge across it) - must come before Height, which depends on the roof width
+        if (shape == RoofShape.Skillion && Box.HasValue && building.OsmObject.Element.Tags.ContainsKey("roof:direction")
+            && !building.OsmObject.Element.Tags.ContainsKey("roof:orientation"))
+        {
+            float d = Mathf.Abs(Mathf.DeltaAngle(direction, Box.Value.Angle));
+            isAcross = Mathf.Min(d, 180f - d) < 45f;
+            prevIsAcross = isAcross;
+        }
+        prevHeight = Height; prev_height = prevHeight; prevSlope = Angle;
 
         if (building.OsmObject.Element.Type == OsmGeoType.Way || building.OsmObject.Element.Type == OsmGeoType.Node)
         {
@@ -331,14 +332,9 @@ public class Roof : MonoBehaviour
             prevHipLength = hipLength;
         }
 
-        if (direction != prevDirection && !isFootprintMesh) {
+        if (direction != prevDirection && !isFootprintMesh && mesh != null) {
             // Update the mesh rotation
-            float preAngle;
-            if (shape != RoofShape.Flat && shape != RoofShape.Dome && Length == building.Length)
-                preAngle = 90;
-            else
-                preAngle = 0;
-            mesh.transform.rotation = Quaternion.Euler(0, preAngle + direction, 0);
+            mesh.transform.rotation = Quaternion.Euler(0, GetRoofYaw(), 0);
             prevDirection = direction;
         }
 
@@ -384,7 +380,8 @@ public class Roof : MonoBehaviour
     private void UpdateShape() {
         float width = SideWidth, length = SideLength;
         isFootprintMesh = false;    // set again by CreateFlatRoofMesh if this is a footprint-based flat roof
-        switch (shape)
+        // the shape field itself is left as tagged (it's what the Inspector shows and edits)
+        switch (UsesFootprintFallback ? RoofShape.Flat : shape)
         {
             case RoofShape.Gabled:
                 hipLength = 0; prevHipLength = 0;
@@ -933,8 +930,9 @@ public class Roof : MonoBehaviour
             UpdateMaterial();
         if (color != Color.clear)
             UpdateColor(color);
-        // Update the mesh position
-        Vector3 pos = (Vector3)building.Center;
+        // Update the mesh position - a footprint mesh is built relative to building.Center (CreateFlatRoofMesh);
+        // a generated shape is centered on the main-walls rectangle it was sized from
+        Vector3 pos = isFootprintMesh || !Box.HasValue ? (Vector3)building.Center : Box.Value.Center;
         float baseRef = building.IsUnderground ? 0f : building.Height;
         if (shape == RoofShape.Dome)
             pos.y = building.Height > height ? baseRef - height : baseRef;
@@ -945,23 +943,30 @@ public class Roof : MonoBehaviour
         if (isFootprintMesh)
         {
             // built from the real footprint (relative to building.Center): already correctly oriented, and
-            // rotating it by LengthAngle on top of that twisted it off the walls
+            // rotating it by the building axis on top of that twisted it off the walls
             mesh.transform.rotation = Quaternion.identity;
-        }
-        else if (building.IsParallelogram)
-        {
-            float roofAngle = isAcross ? building.WidthAngle : building.LengthAngle;
-            mesh.transform.rotation = Quaternion.Euler(0, roofAngle, 0);
         }
         else
         {
-            float preAngle;
-            if (shape != RoofShape.Flat && shape != RoofShape.Dome && Length == building.Length)
-                preAngle = 90;
-            else
-                preAngle = 0;
-            mesh.transform.rotation = Quaternion.Euler(0, preAngle + direction, 0);
+            mesh.transform.rotation = Quaternion.Euler(0, GetRoofYaw(), 0);
         }
+    }
+
+    //Generated shapes have their ridge along local z (Length) and their main face - the low side of a
+    //skillion/saltbox - towards local +x. Turns the ridge onto the building's main axis (or across it), then
+    //flips it 180° if that brings the main face closer to `direction` (roof:direction: the way the slope faces).
+    private float GetRoofYaw()
+    {
+        if (!Box.HasValue)
+        {
+            // node building: no footprint, only its lat/lon-aligned size
+            float preAngle = shape != RoofShape.Flat && shape != RoofShape.Dome && Length == building.Length ? 90f : 0f;
+            return preAngle + direction;
+        }
+        float yaw = Box.Value.Angle + (isAcross ? 90f : 0f);
+        if (Mathf.Abs(Mathf.DeltaAngle(yaw + 90f, direction)) > 90f)
+            yaw += 180f;
+        return yaw;
     }
 
     private void UpdateMaterial()

@@ -300,7 +300,16 @@ public class Highway : CityObject
                     if (pos.Length > 2 && IsArea)
                         CreateAreaPolygon(pos);
                     else if (pos.Length > 1)
+                    {
+                        // GetNodePositions drops a closed way's repeated closing node (it's built for polygon
+                        // footprints), so CreatePolygon would never see pos[0] == pos[last] and would treat a
+                        // ring (a sidewalk around a block, a roundabout...) as an open path - whose two offset
+                        // sides almost meet and get triangulated into a filled surface. Put the closing point back.
+                        Node[] subNodes = osmObj.SubNodes;
+                        if (pos.Length > 2 && subNodes.Length > 1 && subNodes[0].Id == subNodes[subNodes.Length - 1].Id)
+                            pos = pos.Append(pos[0]).ToArray();
                         CreatePolygon(pos);
+                    }
                     else if (pos.Length == 1)
                         AddPrimitive(pos[0], osmObj.SubNodes[0]);
                 }
@@ -967,39 +976,19 @@ public class Highway : CityObject
         List<Vector3[]> segments = SplitAtRepeatedPoints(pos);
         if (segments.Count <= 1)
         {
-            // A plain closed loop (a roundabout, a racetrack outline...) with no self-touch never enters
-            // the multi-segment branch below, but CreateShapeFromPolygon's ear-clipping still triangulates
-            // it as one big polygon
+            // A simple path - open, or a plain closed loop (a roundabout, a sidewalk ring...) with no
+            // self-touch - is built as a quad strip, never by triangulating its outline polygon. A ring's
+            // outline is an annulus, which triangulation fills solid; and an open path's outline crosses itself when
+            // the path turns sharply between segments shorter than the road width (e.g. a sidewalk's first
+            // the path turns sharply between segments shorter than the road width (e.g. a sidewalk's first
+            // 1.3m/1.6m legs at a 90° corner, with a 3m width), that outline crosses itself. ProBuilder's
+            // triangulator then rejects it and ear clipping, finding no valid ear, fan-fills the rest -
+            // covering the whole area enclosed by a C-shaped sidewalk instead of just the sidewalk.
+            // Overlapping quads at such a corner are harmless (same flat surface).
             bool closed = pos.Length > 2 && pos[0] == pos[pos.Length - 1];
-            if (closed)
-            {
-                mesh = BuildRibbonMesh(pos, HighwayWidth, true);
-                cityObj = mesh.gameObject;
-                IsVisible = true;
-            }
-            else
-            {
-                cityObj = new GameObject
-                {
-                    hideFlags = HideFlags.NotEditable
-                };
-                // Add a ProBuilderMesh component (ProBuilder mesh data is stored here)
-                mesh = cityObj.AddComponent<ProBuilderMesh>();
-                // Compute the node positions corresponding to the highway bounds
-                Vector3[] bounds = ComputeHighwayBounds(pos, HighwayWidth);
-                // Au lieu d'un seul long segment, découpe en sous-segments
-                Vector3[] subDivisions = ComputeSubDivisions(bounds);
-                // Create a mesh from the polygon shape
-                ActionResult act = mesh.CreateShapeFromPolygon(subDivisions.ToList(), 0.01f, false);
-                // ProBuilder's own triangulator can fail on a highly regular set of points (e.g. a long,
-                // straight ribbon evenly subdivided by ComputeSubDivisions) even though the polygon itself is
-                // perfectly valid - see CreateEarClippedShapeFromPolygon's comment. Retry with ear clipping
-                // instead of leaving an empty mesh.
-                if (!act.ToBool())
-                    act = CreateEarClippedShapeFromPolygon(mesh, subDivisions, 0.01f, false);
-                mesh.DuplicateAndFlip(mesh.faces.ToArray());
-                IsVisible = act.ToBool();
-            }
+            mesh = BuildRibbonMesh(pos, HighwayWidth, closed);
+            cityObj = mesh.gameObject;
+            IsVisible = true;
             cityObj.name = "Highway ID = " + osmObj.Element.Id;
             cityObj.hideFlags = HideFlags.NotEditable;
         }
@@ -1050,8 +1039,10 @@ public class Highway : CityObject
         }
         // cityObj is its own GameObject (not this component's), so the height tier has to be applied here
         cityObj.transform.position += new Vector3(0f, yOffset, 0f);
-        // Add a mesh collider
-        AddMeshCollider();
+        // Add a mesh collider - unless every node sits at the same spot (duplicated nodes): the ribbon then
+        // has zero area, and PhysX rejects it ("must have at least one non-degenerate triangle")
+        if (pos.Any(p => p != pos[0]))
+            AddMeshCollider();
         // Add infos
         AddObjInfos();
 
@@ -1135,47 +1126,6 @@ public class Highway : CityObject
         if (osmObj.Loader.Main.hideMeshInHierarchy)
             SetHideFlagsRecursive(cityObj, HideFlags.HideInHierarchy);
         cityObj.transform.SetParent(transform);
-    }
-
-    private Vector3[] ComputeHighwayBounds(Vector3[] pos, float width)
-    {
-        bool isClosed = pos.Length > 2 && pos[0] == pos[pos.Length - 1];
-        Vector3[] bounds = new Vector3[pos.Length * 2];
-        for (int i = 0; i < pos.Length; i++)
-        {
-            Vector3 dir;
-            if (isClosed && (i == 0 || i == pos.Length - 1))
-                dir = ((pos[1] - pos[i]).normalized + (pos[i] - pos[pos.Length - 2]).normalized).normalized;
-            else if (i == 0)
-                dir = (pos[i + 1] - pos[i]).normalized;
-            else if (i == pos.Length - 1)
-                dir = (pos[i] - pos[i - 1]).normalized;
-            else
-                dir = ((pos[i + 1] - pos[i]).normalized + (pos[i] - pos[i - 1]).normalized).normalized;
-            Vector3 normal = new Vector3(-dir.z, 0, dir.x);
-            bounds[i] = pos[i] + normal * width / 2f;
-            bounds[bounds.Length - 1 - i] = pos[i] - normal * width / 2f;
-        }
-        return bounds;
-    }
-
-    private Vector3[] ComputeSubDivisions(Vector3[] bounds, float maxSegmentLength = 50f)
-    {
-        List<Vector3> subDivisions = new List<Vector3>();
-        for (int i = 0; i < bounds.Length - 1; i++)
-        {
-            Vector3 start = bounds[i];
-            Vector3 end = bounds[i + 1];
-            float segmentLength = Vector3.Distance(start, end);
-            int numSubSegments = Mathf.CeilToInt(segmentLength / maxSegmentLength);
-            for (int j = 0; j < numSubSegments; j++)
-            {
-                float t = (float)j / numSubSegments;
-                subDivisions.Add(Vector3.Lerp(start, end, t));
-            }
-        }
-        subDivisions.Add(bounds[bounds.Length - 1]);
-        return subDivisions.ToArray();
     }
 
     //splits a path at every point it revisits (e.g. a driveway/track that loops back to its own junction
