@@ -2,7 +2,6 @@
 using System.Globalization;
 using System.Linq;
 using System.Text;
-using UnityEditor.Experimental.GraphView;
 using UnityEditor.ProBuilder;
 using UnityEngine;
 using UnityEngine.ProBuilder;
@@ -399,7 +398,14 @@ public abstract class CityObject : MonoBehaviour
             return;
         MeshRenderer renderer = cityObj.GetComponent<MeshRenderer>();
         if (material != null)
-            renderer.material = material;
+            renderer.material = RenderMaterial(material);
+    }
+
+    //the material actually put on the renderer for a given material - lets ground-level objects (roads) swap
+    //in a depth-offset copy (GroundOverlay) while the material field keeps the original, e.g. for shader checks
+    protected virtual Material RenderMaterial(Material mat)
+    {
+        return mat;
     }
 
     protected void UpdateColor(Color col)
@@ -610,6 +616,256 @@ public abstract class CityObject : MonoBehaviour
             }
         }
         return ring;
+    }
+
+    //inserts intermediate points along any segment longer than maxSegmentLength, so BuildRibbonMesh never
+    //produces a single quad edge long enough to trip PhysX's large-triangle mesh collider warning. closed
+    //also subdivides the wraparound segment back from the last point to pos[0], and re-appends the closing
+    //duplicate point, matching pos's own closed-ring convention (pos[0] == pos[pos.Length-1]).
+    protected static Vector3[] SubdivideLongSegments(Vector3[] pos, bool closed, float maxSegmentLength = 50f)
+    {
+        int n = closed ? pos.Length - 1 : pos.Length;
+        int segCount = closed ? n : n - 1;
+        List<Vector3> result = new List<Vector3>();
+        for (int i = 0; i < segCount; i++)
+        {
+            Vector3 start = pos[i];
+            Vector3 end = pos[(i + 1) % n];
+            result.Add(start);
+            int extra = Mathf.FloorToInt(Vector3.Distance(start, end) / maxSegmentLength);
+            for (int j = 1; j <= extra; j++)
+                result.Add(Vector3.Lerp(start, end, (float)j / (extra + 1)));
+        }
+        result.Add(closed ? result[0] : pos[n - 1]);
+        return result.ToArray();
+    }
+
+    //builds a ribbon (a road, a river...) `clearance` above the given path as a strip of independent convex quads instead of one big polygon, avoiding
+    //CreateShapeFromPolygon's ear-clipping (which fills concave/annulus shapes solid, and can locally
+    //self-intersect at sharp turns - visible as tonal/gradient banding - on a long or complex path).
+    //closed wraps the last quad back to the first point (pos[0] == pos[pos.Length-1] is expected, and its
+    //duplicate final point is dropped); open builds one fewer quad than points, with one-sided end directions.
+    protected static ProBuilderMesh BuildRibbonMesh(Vector3[] pos, float width, bool closed, float clearance)
+    {
+        // A long straight stretch between two widely-spaced OSM nodes would otherwise become a single quad
+        // edge long enough to trip PhysX's large-triangle mesh collider warning
+        pos = SubdivideLongSegments(pos, closed);
+        int n = closed ? pos.Length - 1 : pos.Length;
+        Vector3[] outer = new Vector3[n];
+        Vector3[] inner = new Vector3[n];
+        for (int i = 0; i < n; i++)
+        {
+            Vector3 dir;
+            if (closed)
+            {
+                int prevIdx = (i - 1 + n) % n;
+                int nextIdx = (i + 1) % n;
+                dir = ((pos[nextIdx] - pos[i]).normalized + (pos[i] - pos[prevIdx]).normalized).normalized;
+            }
+            else if (i == 0)
+                dir = (pos[i + 1] - pos[i]).normalized;
+            else if (i == n - 1)
+                dir = (pos[i] - pos[i - 1]).normalized;
+            else
+                dir = ((pos[i + 1] - pos[i]).normalized + (pos[i] - pos[i - 1]).normalized).normalized;
+            Vector3 normal = new Vector3(-dir.z, 0, dir.x);
+            Vector3 lifted = pos[i] + Vector3.up * clearance;
+            outer[i] = lifted + normal * width / 2f;
+            inner[i] = lifted - normal * width / 2f;
+        }
+
+        List<Vector3> vertices = new List<Vector3>();
+        List<Face> faces = new List<Face>();
+        int numQuads = closed ? n : n - 1;
+        for (int i = 0; i < numQuads; i++)
+        {
+            int next = closed ? (i + 1) % n : i + 1;
+            int b = vertices.Count;
+            vertices.Add(outer[i]);
+            vertices.Add(outer[next]);
+            vertices.Add(inner[next]);
+            vertices.Add(inner[i]);
+            faces.Add(new Face(new int[] { b, b + 1, b + 2, b, b + 2, b + 3 }));
+        }
+
+        ProBuilderMesh ribbon = new GameObject().AddComponent<ProBuilderMesh>();
+        ribbon.RebuildWithPositionsAndFaces(vertices, faces);
+        ribbon.DuplicateAndFlip(ribbon.faces.ToArray());
+        ribbon.ToMesh();
+        ribbon.Refresh();
+        return ribbon;
+    }
+
+    //Joins ways end to end into closed rings - a multipolygon's outer (or inner) boundary is often split into
+    //several ways that only connect at shared end nodes, in any order and direction. A way that is already
+    //closed is a ring on its own. Chains that never close (missing members at the edge of an extract) are
+    //dropped rather than closed with a made-up edge. Returned rings don't repeat their first node at the end.
+    internal static List<List<Node>> AssembleRings(IEnumerable<Way> ways, IReadOnlyDictionary<long, Node> nodesById)
+    {
+        List<List<long>> open = new List<List<long>>();
+        List<List<Node>> rings = new List<List<Node>>();
+        foreach (Way way in ways)
+        {
+            if (way?.Nodes == null || way.Nodes.Length < 2)
+                continue;
+            List<long> ids = new List<long>(way.Nodes);
+            if (ids[0] == ids[ids.Count - 1])
+                AddRing(ids);
+            else
+                open.Add(ids);
+        }
+        while (open.Count > 0)
+        {
+            List<long> chain = open[0];
+            open.RemoveAt(0);
+            bool extended = true;
+            while (extended && chain[0] != chain[chain.Count - 1])
+            {
+                extended = false;
+                for (int i = 0; i < open.Count; i++)
+                {
+                    List<long> other = open[i];
+                    long head = chain[0], tail = chain[chain.Count - 1];
+                    if (other[0] == tail)
+                        chain.AddRange(other.Skip(1));
+                    else if (other[other.Count - 1] == tail)
+                        chain.AddRange(Enumerable.Reverse(other).Skip(1));
+                    else if (other[other.Count - 1] == head)
+                        chain.InsertRange(0, other.Take(other.Count - 1));
+                    else if (other[0] == head)
+                        chain.InsertRange(0, Enumerable.Reverse(other).Take(other.Count - 1));
+                    else
+                        continue;
+                    open.RemoveAt(i);
+                    extended = true;
+                    break;
+                }
+            }
+            if (chain.Count > 3 && chain[0] == chain[chain.Count - 1])
+                AddRing(chain);
+        }
+        return rings;
+
+        void AddRing(List<long> ids)
+        {
+            List<Node> ring = new List<Node>(ids.Count - 1);
+            for (int i = 0; i < ids.Count - 1; i++)
+            {
+                if (nodesById.TryGetValue(ids[i], out Node node) && node.Latitude != null && node.Longitude != null)
+                    ring.Add(node);
+            }
+            if (ring.Count >= 3)
+                rings.Add(ring);
+        }
+    }
+
+    //signed area of a ring projected on the ground (x, z): positive when counter-clockwise seen from above
+    internal static double SignedGroundArea(IList<Vector3> ring)
+    {
+        double area = 0d;
+        for (int i = 0; i < ring.Count; i++)
+        {
+            Vector3 a = ring[i], b = ring[(i + 1) % ring.Count];
+            area += (double)a.x * b.z - (double)b.x * a.z;
+        }
+        return area / 2d;
+    }
+
+    //even-odd point-in-polygon test on the ground plane (x, z)
+    internal static bool IsInsideGround(Vector3 p, IList<Vector3> ring)
+    {
+        bool inside = false;
+        for (int i = 0, j = ring.Count - 1; i < ring.Count; j = i++)
+        {
+            Vector3 a = ring[i], b = ring[j];
+            if ((a.z > p.z) != (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x)
+                inside = !inside;
+        }
+        return inside;
+    }
+
+    //Fills an outer ring minus its holes (a lake's islands, a park's buildings...) as one flat face, extruded
+    //by `extrude` if non-zero. ProBuilder's own triangulator (Poly2Tri) handles holes natively but fails on
+    //some valid polygons (see CreateEarClippedShapeFromPolygon); the fallback cuts each hole into the outer
+    //ring with a two-way seam (BridgeHoles), which turns it into a single ring the ear clipper can fill.
+    internal static ActionResult CreateShapeWithHoles(ProBuilderMesh mesh, IList<Vector3> outer, IList<IList<Vector3>> holes, float extrude)
+    {
+        if (holes == null || holes.Count == 0)
+        {
+            ActionResult simple = mesh.CreateShapeFromPolygon(outer, extrude, false);
+            return simple.ToBool() ? simple : CreateEarClippedShapeFromPolygon(mesh, outer, extrude, false);
+        }
+        ActionResult act = mesh.CreateShapeFromPolygon(outer, extrude, false, holes);
+        if (act.ToBool())
+            return act;
+        return CreateEarClippedShapeFromPolygon(mesh, BridgeHoles(outer, holes), extrude, false);
+    }
+
+    //Merges holes into the outer ring: each hole (rightmost first) is joined to the closest ring vertex it can
+    //see by a seam walked in both directions (outer..P, M..hole..M, P..outer). The result is a single,
+    //weakly-simple ring - its seam vertices repeat, which TriangulateEarClipping explicitly tolerates.
+    internal static List<Vector3> BridgeHoles(IList<Vector3> outer, IList<IList<Vector3>> holes)
+    {
+        List<Vector3> ring = new List<Vector3>(outer);
+        if (SignedGroundArea(ring) < 0d)
+            ring.Reverse();
+        List<List<Vector3>> pending = new List<List<Vector3>>();
+        foreach (var hole in holes)
+        {
+            if (hole == null || hole.Count < 3)
+                continue;
+            List<Vector3> h = new List<Vector3>(hole);
+            if (SignedGroundArea(h) > 0d)
+                h.Reverse();    // holes run the opposite way to the outer ring
+            pending.Add(h);
+        }
+        pending.Sort((a, b) => b.Max(p => p.x).CompareTo(a.Max(p => p.x)));
+
+        for (int hi = 0; hi < pending.Count; hi++)
+        {
+            List<Vector3> hole = pending[hi];
+            int m = 0;
+            for (int i = 1; i < hole.Count; i++)
+                if (hole[i].x > hole[m].x)
+                    m = i;
+            Vector3 mp = hole[m];
+            // candidate ring vertices, closest first; keep the first whose seam crosses no edge
+            int[] order = Enumerable.Range(0, ring.Count).OrderBy(i => (ring[i] - mp).sqrMagnitude).ToArray();
+            int p = order[0];
+            foreach (int candidate in order)
+            {
+                if (!SeamCrossesEdges(mp, ring[candidate], ring) && !pending.Skip(hi).Any(other => SeamCrossesEdges(mp, ring[candidate], other)))
+                {
+                    p = candidate;
+                    break;
+                }
+            }
+            List<Vector3> merged = new List<Vector3>(ring.Count + hole.Count + 2);
+            merged.AddRange(ring.Take(p + 1));
+            for (int k = 0; k <= hole.Count; k++)
+                merged.Add(hole[(m + k) % hole.Count]);
+            merged.Add(ring[p]);
+            merged.AddRange(ring.Skip(p + 1));
+            ring = merged;
+        }
+        return ring;
+    }
+
+    //whether segment a-b properly crosses any edge of ring (touching at a shared endpoint doesn't count)
+    private static bool SeamCrossesEdges(Vector3 a, Vector3 b, IList<Vector3> ring)
+    {
+        for (int i = 0; i < ring.Count; i++)
+        {
+            Vector3 c = ring[i], d = ring[(i + 1) % ring.Count];
+            if (c == a || c == b || d == a || d == b)
+                continue;
+            double d1 = Orient(c, d, a), d2 = Orient(c, d, b), d3 = Orient(a, b, c), d4 = Orient(a, b, d);
+            if (((d1 > 0d && d2 < 0d) || (d1 < 0d && d2 > 0d)) && ((d3 > 0d && d4 < 0d) || (d3 < 0d && d4 > 0d)))
+                return true;
+        }
+        return false;
+
+        static double Orient(Vector3 o, Vector3 p, Vector3 q) => ((double)p.x - o.x) * ((double)q.z - o.z) - ((double)p.z - o.z) * ((double)q.x - o.x);
     }
 
     protected string GetNodePositionsText()

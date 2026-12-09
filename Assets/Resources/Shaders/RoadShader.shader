@@ -8,6 +8,9 @@ Shader "Unlit/RoadShader"
     {
         Tags { "RenderType"="Opaque" }
         LOD 100
+        // drawn above the natural ground layers without z-fighting at a distance: must match
+        // GroundOverlay.OffsetUnits(GroundLayer.Road) (see Resources/Shaders/GroundOverlay.shader)
+        Offset -1, -20
 
         Pass
         {

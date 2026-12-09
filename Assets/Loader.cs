@@ -24,6 +24,7 @@ public abstract class Loader : MonoBehaviour
     private readonly List<Way> subWays = new List<Way>(); //Initialize List of OSM subways
     private readonly List<Relation> subRelations = new List<Relation>(); //Initialize List of OSM subrelations
     private Boundaries? bounds;
+    private bool hasCoordinates;
 
     //id -> element indexes over subNodes/subWays/subRelations, built lazily (once) on first lookup instead
     //of OsmObject doing a fresh LINQ linear scan - over a freshly-.ToArray()'d copy, on top of that - for
@@ -95,9 +96,20 @@ public abstract class Loader : MonoBehaviour
             else
             {
                 b = new Boundaries(lats.Min(), lats.Max(), lons.Min(), lons.Max());
+                hasCoordinates = true;
             }
             bounds = b;
             return b;
+        }
+    }
+
+    //false when Bounds is only the (0,0) fallback because no node with coordinates was loaded
+    public bool HasCoordinates
+    {
+        get
+        {
+            _ = Bounds;
+            return hasCoordinates;
         }
     }
 

@@ -986,7 +986,7 @@ public class Highway : CityObject
             // covering the whole area enclosed by a C-shaped sidewalk instead of just the sidewalk.
             // Overlapping quads at such a corner are harmless (same flat surface).
             bool closed = pos.Length > 2 && pos[0] == pos[pos.Length - 1];
-            mesh = BuildRibbonMesh(pos, HighwayWidth, closed);
+            mesh = BuildRibbonMesh(pos, HighwayWidth, closed, TerrainClearance);
             cityObj = mesh.gameObject;
             IsVisible = true;
             cityObj.name = "Highway ID = " + osmObj.Element.Id;
@@ -1010,7 +1010,7 @@ public class Highway : CityObject
                 if (segment.Length < 2)
                     continue;
                 Vector3[] trimmed = TrimAtJunctions(segment, junctions, capRadius);
-                parts.Add(BuildRibbonMesh(trimmed, HighwayWidth, false));
+                parts.Add(BuildRibbonMesh(trimmed, HighwayWidth, false, TerrainClearance));
                 isVisible = true;
             }
             foreach (var junction in junctions)
@@ -1110,6 +1110,12 @@ public class Highway : CityObject
     //rotation", not a wayDir/distance bug), and is also why HideFlags.NotEditable (set on cityObj just before
     //this runs) produces a "can't rename" warning - the Transform-to-RectTransform swap needs to rename
     //something internally and that's blocked by the flag
+    //roads are drawn above parks, woods and water (see GroundOverlay)
+    protected override Material RenderMaterial(Material mat)
+    {
+        return GroundOverlay.Get(mat, GroundLayer.Road);
+    }
+
     private void AddObjInfos(bool applyMaterial = true, bool addDebugText = true)
     {
         // Update the texture and the color
@@ -1182,84 +1188,6 @@ public class Highway : CityObject
         if (segment.Length >= 2 && junctions.Contains(segment[last]))
             trimmed[last] = Vector3.MoveTowards(segment[last], segment[last - 1], distance);
         return trimmed;
-    }
-
-    //inserts intermediate points along any segment longer than maxSegmentLength, so BuildRibbonMesh never
-    //produces a single quad edge long enough to trip PhysX's large-triangle mesh collider warning. closed
-    //also subdivides the wraparound segment back from the last point to pos[0], and re-appends the closing
-    //duplicate point, matching pos's own closed-ring convention (pos[0] == pos[pos.Length-1]).
-    private Vector3[] SubdivideLongSegments(Vector3[] pos, bool closed, float maxSegmentLength = 50f)
-    {
-        int n = closed ? pos.Length - 1 : pos.Length;
-        int segCount = closed ? n : n - 1;
-        List<Vector3> result = new List<Vector3>();
-        for (int i = 0; i < segCount; i++)
-        {
-            Vector3 start = pos[i];
-            Vector3 end = pos[(i + 1) % n];
-            result.Add(start);
-            int extra = Mathf.FloorToInt(Vector3.Distance(start, end) / maxSegmentLength);
-            for (int j = 1; j <= extra; j++)
-                result.Add(Vector3.Lerp(start, end, (float)j / (extra + 1)));
-        }
-        result.Add(closed ? result[0] : pos[n - 1]);
-        return result.ToArray();
-    }
-
-    //builds a ribbon as a strip of independent convex quads instead of one big polygon, avoiding
-    //CreateShapeFromPolygon's ear-clipping (which fills concave/annulus shapes solid, and can locally
-    //self-intersect at sharp turns - visible as tonal/gradient banding - on a long or complex path).
-    //closed wraps the last quad back to the first point (pos[0] == pos[pos.Length-1] is expected, and its
-    //duplicate final point is dropped); open builds one fewer quad than points, with one-sided end directions.
-    private ProBuilderMesh BuildRibbonMesh(Vector3[] pos, float width, bool closed)
-    {
-        // A long straight stretch between two widely-spaced OSM nodes would otherwise become a single quad
-        // edge long enough to trip PhysX's large-triangle mesh collider warning
-        pos = SubdivideLongSegments(pos, closed);
-        int n = closed ? pos.Length - 1 : pos.Length;
-        Vector3[] outer = new Vector3[n];
-        Vector3[] inner = new Vector3[n];
-        for (int i = 0; i < n; i++)
-        {
-            Vector3 dir;
-            if (closed)
-            {
-                int prevIdx = (i - 1 + n) % n;
-                int nextIdx = (i + 1) % n;
-                dir = ((pos[nextIdx] - pos[i]).normalized + (pos[i] - pos[prevIdx]).normalized).normalized;
-            }
-            else if (i == 0)
-                dir = (pos[i + 1] - pos[i]).normalized;
-            else if (i == n - 1)
-                dir = (pos[i] - pos[i - 1]).normalized;
-            else
-                dir = ((pos[i + 1] - pos[i]).normalized + (pos[i] - pos[i - 1]).normalized).normalized;
-            Vector3 normal = new Vector3(-dir.z, 0, dir.x);
-            Vector3 lifted = pos[i] + Vector3.up * TerrainClearance;
-            outer[i] = lifted + normal * width / 2f;
-            inner[i] = lifted - normal * width / 2f;
-        }
-
-        List<Vector3> vertices = new List<Vector3>();
-        List<Face> faces = new List<Face>();
-        int numQuads = closed ? n : n - 1;
-        for (int i = 0; i < numQuads; i++)
-        {
-            int next = closed ? (i + 1) % n : i + 1;
-            int b = vertices.Count;
-            vertices.Add(outer[i]);
-            vertices.Add(outer[next]);
-            vertices.Add(inner[next]);
-            vertices.Add(inner[i]);
-            faces.Add(new Face(new int[] { b, b + 1, b + 2, b, b + 2, b + 3 }));
-        }
-
-        ProBuilderMesh ribbon = new GameObject().AddComponent<ProBuilderMesh>();
-        ribbon.RebuildWithPositionsAndFaces(vertices, faces);
-        ribbon.DuplicateAndFlip(ribbon.faces.ToArray());
-        ribbon.ToMesh();
-        ribbon.Refresh();
-        return ribbon;
     }
 
     //fills the gap left by TrimAtJunctions with a simple disc centered on the junction - rotationally

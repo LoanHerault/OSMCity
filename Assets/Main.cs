@@ -57,6 +57,8 @@ public class Main : MonoBehaviour
     [Min(0f)]
     [Delayed]
     public float terrainHeight;
+    [Tooltip("Ground texture outside of parks, woods and water. If empty, Resources/Textures/concrete is used - kept neutral so that green areas stand out from it")]
+    public Texture2D terrainTexture;
     [Header("Radius to search neighbors inside")]
     [Tooltip("Radius must be strictly positive")]
     [Min(0f)]
@@ -106,6 +108,14 @@ public class Main : MonoBehaviour
         loaders.Add(highwayLoader);
         buildingLoader.Main = this;
         highwayLoader.Main = this;
+        // optional: natural objects (water, green areas, waterways) are only loaded when the scene's /Loaders
+        // object has a NaturalLoaderFields component saying which files to read
+        if (GameObject.Find("/Loaders").TryGetComponent(out NaturalLoaderFields _))
+        {
+            NaturalLoader naturalLoader = gameObject.AddComponent<NaturalLoader>();
+            loaders.Add(naturalLoader);
+            naturalLoader.Main = this;
+        }
         Controller = GameObject.Find("/FPSController");
         coordsText = GameObject.Find("/Canvas/CoordsText").GetComponent<Text>();
         distFromDest = GameObject.Find("/Canvas/DistFromDest").GetComponent<Text>();
@@ -187,13 +197,19 @@ public class Main : MonoBehaviour
             name = "TerrainGenerator"
         };
         terrain = go.AddComponent<TerrainGenerator>();
+        terrain.texture = terrainTexture;
 
         //find terrain bounds
         List<double> minLats = new List<double>();
         List<double> maxLats = new List<double>();
         List<double> minLons = new List<double>();
         List<double> maxLons = new List<double>();
-        foreach (var loader in loaders)
+        // a loader whose XML files are missing reports a zero-sized region at (0,0) - including it would
+        // stretch the terrain from the city all the way to the equator/prime meridian
+        List<Loader> loadersWithData = loaders.Where(loader => loader.HasCoordinates).ToList();
+        if (loadersWithData.Count == 0)
+            loadersWithData = loaders;
+        foreach (var loader in loadersWithData)
         {
             minLats.Add(loader.Bounds.MinLat);
             maxLats.Add(loader.Bounds.MaxLat);

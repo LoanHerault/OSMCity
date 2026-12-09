@@ -30,7 +30,10 @@ public class TerrainGenerator : MonoBehaviour
     // Start is called before the first frame update
     void Start()
     {
-        texture = Resources.Load<Texture2D>("Textures/grass");
+        // not grass: parks and meadows are modeled by Natural on top of the terrain, and would be invisible on a
+        // grass-textured ground. Most uncovered ground in a city is built-up or paved
+        if (texture == null)
+            texture = Resources.Load<Texture2D>("Textures/concrete");
         TerrainData tData = new TerrainData
         {
             size = new Vector3(Length, depth, Width)
