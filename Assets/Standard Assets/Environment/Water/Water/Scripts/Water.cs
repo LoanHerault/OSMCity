@@ -276,7 +276,7 @@ namespace UnityStandardAssets.Water
                         DestroyImmediate(m_ReflectionTexture);
                     }
                     m_ReflectionTexture = new RenderTexture(textureSize, textureSize, 16);
-                    m_ReflectionTexture.name = "__WaterReflection" + GetInstanceID();
+                    m_ReflectionTexture.name = "__WaterReflection" + GetEntityId();
                     m_ReflectionTexture.isPowerOfTwo = true;
                     m_ReflectionTexture.hideFlags = HideFlags.DontSave;
                     m_OldReflectionTextureSize = textureSize;
@@ -286,12 +286,14 @@ namespace UnityStandardAssets.Water
                 m_ReflectionCameras.TryGetValue(currentCamera, out reflectionCamera);
                 if (!reflectionCamera) // catch both not-in-dictionary and in-dictionary-but-deleted-GO
                 {
-                    GameObject go = new GameObject("Water Refl Camera id" + GetInstanceID() + " for " + currentCamera.GetInstanceID(), typeof(Camera), typeof(Skybox));
+                    GameObject go = new GameObject("Water Refl Camera id" + GetEntityId() + " for " + currentCamera.GetEntityId(), typeof(Camera), typeof(Skybox));
                     reflectionCamera = go.GetComponent<Camera>();
                     reflectionCamera.enabled = false;
                     reflectionCamera.transform.position = transform.position;
                     reflectionCamera.transform.rotation = transform.rotation;
+#pragma warning disable CS0618 // FlareLayer is deprecated with the Built-In Render Pipeline but still works there
                     reflectionCamera.gameObject.AddComponent<FlareLayer>();
+#pragma warning restore CS0618
                     go.hideFlags = HideFlags.HideAndDontSave;
                     m_ReflectionCameras[currentCamera] = reflectionCamera;
                 }
@@ -307,7 +309,7 @@ namespace UnityStandardAssets.Water
                         DestroyImmediate(m_RefractionTexture);
                     }
                     m_RefractionTexture = new RenderTexture(textureSize, textureSize, 16);
-                    m_RefractionTexture.name = "__WaterRefraction" + GetInstanceID();
+                    m_RefractionTexture.name = "__WaterRefraction" + GetEntityId();
                     m_RefractionTexture.isPowerOfTwo = true;
                     m_RefractionTexture.hideFlags = HideFlags.DontSave;
                     m_OldRefractionTextureSize = textureSize;
@@ -318,13 +320,15 @@ namespace UnityStandardAssets.Water
                 if (!refractionCamera) // catch both not-in-dictionary and in-dictionary-but-deleted-GO
                 {
                     GameObject go =
-                        new GameObject("Water Refr Camera id" + GetInstanceID() + " for " + currentCamera.GetInstanceID(),
+                        new GameObject("Water Refr Camera id" + GetEntityId() + " for " + currentCamera.GetEntityId(),
                             typeof(Camera), typeof(Skybox));
                     refractionCamera = go.GetComponent<Camera>();
                     refractionCamera.enabled = false;
                     refractionCamera.transform.position = transform.position;
                     refractionCamera.transform.rotation = transform.rotation;
+#pragma warning disable CS0618 // FlareLayer is deprecated with the Built-In Render Pipeline but still works there
                     refractionCamera.gameObject.AddComponent<FlareLayer>();
+#pragma warning restore CS0618
                     go.hideFlags = HideFlags.HideAndDontSave;
                     m_RefractionCameras[currentCamera] = refractionCamera;
                 }

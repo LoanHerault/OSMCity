@@ -6,7 +6,7 @@ public class MouseSketch : MonoBehaviour
 {
     public GameObject drawObj;
     public Transform drawParent;
-    public Plane drawBGplane;
+    [System.NonSerialized] public Plane drawBGplane;
     public GameObject drawStroke;
     Vector3 drawStartPos;
 

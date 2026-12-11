@@ -15,8 +15,8 @@ namespace UnityStandardAssets.Water
         private SerializedProperty sharedMaterial;
 
 
-        public SerializedProperty waterQuality;
-        public SerializedProperty edgeBlend;
+        [System.NonSerialized] public SerializedProperty waterQuality;
+        [System.NonSerialized] public SerializedProperty edgeBlend;
 
         public void OnEnable()
         {

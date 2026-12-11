@@ -64,7 +64,7 @@ public class Hoppy_AnimationController : MonoBehaviour
         sprites[4].color = Color.white;
 
         isDead = false;
-        GetComponent<Rigidbody2D>().isKinematic = false;
+        GetComponent<Rigidbody2D>().bodyType = RigidbodyType2D.Dynamic;
         GetComponent<Rigidbody2D>().simulated = true;
     }
 
@@ -101,7 +101,7 @@ public class Hoppy_AnimationController : MonoBehaviour
         foreach (SpriteRenderer SR in sprites)
             SR.GetComponent<SpriteRenderer>().color = Color.gray;
         isDead = true;
-        GetComponent<Rigidbody2D>().isKinematic = true;
+        GetComponent<Rigidbody2D>().bodyType = RigidbodyType2D.Kinematic;
         GetComponent<Rigidbody2D>().simulated = false;
     }
 

@@ -10,7 +10,8 @@ public class QuadCreator : MonoBehaviour
     private float width = 1;
     private float height = 1;
     private float length = 3, radius = 5;
-    private float hipLength = 0.5f, midWidth = 0.1f, midLength = 0.1f, hipHeight = 0.25f;
+    // Only used by the commented-out ToHippedAndGabled call in Start; restore with it.
+    // private float hipLength = 0.5f, midWidth = 0.1f, midLength = 0.1f, hipHeight = 0.25f;
     private ProBuilderMesh mesh;
 
     public void Start()
