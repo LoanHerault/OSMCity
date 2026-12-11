@@ -401,6 +401,7 @@ MonoBehaviour:
   zMeterScale: 1
   format: 2
   terrainHeight: 0
+  terrainTexture: {fileID: 0}
   radius: 100
   nNeighbors: 100
   hideMeshInHierarchy: 0
@@ -444,7 +445,7 @@ MonoBehaviour:
   testPath: F:\Buildings\geneva_test.txt
   heightsFile: geneva_heights.txt
   nBuildingNodes: -1
-  nBuildingWays: 1000
+  nBuildingWays: -1
   reverseOrder: 0
   predMethod: 0
   writeFeatures: 0
@@ -466,7 +467,7 @@ MonoBehaviour:
   waysFile: geneva-highways-ways.xml
   relationsFile: geneva-highways-relations.xml
   nHighwayNodes: -1
-  nHighwayWays: 1000
+  nHighwayWays: -1
   reverseOrder: 0
 --- !u!114 &505268863
 MonoBehaviour:
