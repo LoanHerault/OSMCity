@@ -25,7 +25,10 @@ flowchart LR
 ## Screenshots
 
 ![liechtenstein](https://user-images.githubusercontent.com/25984451/221054501-be19c9df-d993-4207-985e-a63b00078778.png)
-Here, an aerial view of the city of Vaduz in Liechtenstein inside my 3D model.
+Here, an aerial view of the city of Vaduz in Liechtenstein inside my 3D model with many buildings (tech demo).
 
 ![luxembourg](https://github.com/user-attachments/assets/88e8a02d-356f-4965-bbb1-9e14a007c0d5)
 Here, an aerial view of the city of Luxembourg inside my 3D model with many buildings and highways.
+
+![geneva](https://github.com/user-attachments/assets/fa3fe24a-9322-45ec-93b2-5fbce45671fc)
+Here, a large aerial view of the city of Geneva inside my 3D model with many buildings, highways, waterways and natural areas (a big part of the lake is missing for now).
